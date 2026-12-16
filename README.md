@@ -29,7 +29,7 @@ Getting blocked in the middle of a task costs more than the wait: you re-explain
 Read https://raw.githubusercontent.com/synkle/limithop/main/docs/agents.md and set up limithop on this computer by following it.
 ```
 
-It asks you before allowing hops to another company's tool. To do it yourself:
+It asks you before allowing hops to another company's tool and before adding the MCP server. To do it yourself:
 
 macOS and Linux, Python 3.9 or later. On Windows, see [the Windows guide](docs/windows.md).
 

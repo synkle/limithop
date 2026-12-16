@@ -31,7 +31,7 @@ Claude Code, Codex, Antigravity CLI(`agy`)의 한도를 지켜보다가, 여유�
 https://raw.githubusercontent.com/synkle/limithop/main/docs/agents.md 를 읽고, 그 안내대로 이 컴퓨터에 limithop 을 설치해줘.
 ```
 
-다른 회사 도구로 넘기는 설정은 켜기 전에 먼저 물어봅니다. 직접 설치하려면 다음과 같이 합니다.
+다른 회사 도구로 넘기는 설정과 MCP 서버 연결은 하기 전에 먼저 물어봅니다. 직접 설치하려면 다음과 같이 합니다.
 
     uv tool install git+https://github.com/synkle/limithop
     limithop init

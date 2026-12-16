@@ -15,7 +15,7 @@ keywords = ["claude-code", "codex", "antigravity", "usage-limit", "rate-limit", 
 classifiers = ["Environment :: Console", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Topic :: Software Development"]
 
 [project.urls]
-Homepage = "https://github.com/choibongseok/limithop"
+Homepage = "https://github.com/synkle/limithop"
 
 [project.scripts]
 limithop = "limithop.cli:main"

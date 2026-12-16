@@ -9,7 +9,7 @@ Work through the steps in order. Talk to the user in their language. Stop and sh
 - Ask before you turn on a hop to another tool. It sends the user's work to another company (Codex: OpenAI, agy: Google, Claude: Anthropic).
 - Ask before you edit `~/.zshrc` or `~/.bashrc`.
 - Never read, copy or print login files or tokens. limithop uses the logins that already exist.
-- Do not trust the Codex hooks for the user. They do that themselves in step 6.
+- Do not trust the Codex hooks for the user. They do that themselves in step 7.
 - Do not set up automatic switching between accounts of the same service. limithop refuses it on purpose.
 
 ## 1. Check the computer
@@ -59,7 +59,26 @@ If they want this, add one entry per group to `contexts` in `~/.config/limithop/
 
 Check it with `limithop config show`, which reports mistakes.
 
-## 4. Add the shell commands
+## 4. More than one account (only if the user has them)
+
+Ask whether the user has more than one account of a tool, for example a work and a personal Claude account. If so, add one entry per account under `accounts`. The name becomes a command:
+
+```json
+"accounts": {
+  "claude": {"tool": "claude"},
+  "claude-work": {"tool": "claude", "dir": "~/.claude-work", "email": "name@company.example"},
+  "codex": {"tool": "codex"}
+}
+```
+
+- `dir` is a separate profile folder, so each account keeps its own login. For Claude it shares instructions, settings and chat history with `~/.claude`; add `"share": false` to keep them apart.
+- `email` (Claude only) makes limithop check the login. The first time the user runs the new command, a browser opens and they log in themselves.
+- Put each account into the `accounts` list of the context it belongs to, so that `limithop status` and `limithop next` show the right ones per folder.
+- limithop never hops between accounts of the same service on its own, and `auto` may list one account per tool. The user picks another account with `limithop next`. Do not work around this.
+
+Then run `limithop init --yes` again, which adds the hooks for the new profiles.
+
+## 5. Add the shell commands
 
 With the user's permission, add this line once to `~/.zshrc` (zsh) or `~/.bashrc` (bash):
 
@@ -67,9 +86,9 @@ With the user's permission, add this line once to `~/.zshrc` (zsh) or `~/.bashrc
 eval "$(limithop shell-init)"
 ```
 
-Hopping only works in sessions started after this, from a new terminal, with the plain commands `claude`, `codex` and `agy`.
+Hopping only works in sessions started after this, from a new terminal, with the account names as commands (`claude`, `codex`, `agy`, `claude-work` …).
 
-## 5. Add the MCP server
+## 6. Add the MCP server
 
 ```sh
 limithop mcp install
@@ -77,7 +96,7 @@ limithop mcp install
 
 New sessions can then answer "how much of my limits is left?" and act on "hand this to Codex".
 
-## 6. Check and report
+## 7. Check and report
 
 ```sh
 limithop doctor

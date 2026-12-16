@@ -7,9 +7,9 @@
 
 English | [한국어](README.ko.md)
 
-![Illustration: at 91% usage, limithop moves the prompt from Claude Code to Codex](docs/demo.svg)
+![Recording: a prompt typed in Claude Code moves to Codex, which reads the memo and continues](docs/demo.svg)
 
-<sub>Illustration. The limithop messages are the real ones; the memo prompt and the agents' replies are shortened.</sub>
+<sub>A real session, with waiting time shortened. The switch threshold was lowered to 80% for the recording, because this account was at 84%.</sub>
 
 Getting blocked in the middle of a task costs more than the wait: you re-explain everything to the next tool. limithop watches the usage limits of Claude Code, Codex and Antigravity CLI (`agy`) and hops while there is still room.
 

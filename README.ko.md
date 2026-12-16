@@ -25,12 +25,12 @@ Claude Code, Codex, Antigravity CLI(`agy`)의 한도를 지켜보다가, 여유�
 
 ## 설치
 
-    uv tool install git+https://github.com/choibongseok/limithop
+    uv tool install git+https://github.com/synkle/limithop
     limithop init
 
 uv 가 없으면 저장소를 받아 설치합니다.
 
-    git clone https://github.com/choibongseok/limithop ~/limithop
+    git clone https://github.com/synkle/limithop ~/limithop
     ~/limithop/install.sh
 
 설치가 묻는 것: 작업 용도(회사·개인 등), 폴더, 다른 도구로 자동으로 넘길지. 끝나면 셸 설정에 한 줄을 넣습니다.
@@ -115,7 +115,7 @@ Claude Code, Codex, agy 에 로컬 MCP 서버를 등록합니다. 새로 연 세
 
 ## 현재 상태
 
-0.1 판입니다. 전환·취소·복귀는 대역 프로그램으로 자동 시험합니다. 클로드에서 다른 모델과 Codex 로 넘어가는 것은 사용량 숫자만 꾸며 실제 도구로 확인했고, Codex 에서 agy 로는 agy 의 폴더 신뢰 창까지 확인했습니다. 대화로 다른 모델로 바꾸는 것은 실제 Claude Code 에서 확인했고, Codex 와 agy 안에서 시키는 것은 아직입니다. 실제로 한도에 걸린 상황과 윈도우 화면의 트레이는 아직 확인하지 못했습니다. [이슈](https://github.com/choibongseok/limithop/issues)로 알려 주세요.
+0.1 판입니다. 전환·취소·복귀는 대역 프로그램으로 자동 시험합니다. 클로드에서 다른 모델과 Codex 로 넘어가는 것은 사용량 숫자만 꾸며 실제 도구로 확인했고, Codex 에서 agy 로는 agy 의 폴더 신뢰 창까지 확인했습니다. 대화로 다른 모델로 바꾸는 것은 실제 Claude Code 에서 확인했고, Codex 와 agy 안에서 시키는 것은 아직입니다. 실제로 한도에 걸린 상황과 윈도우 화면의 트레이는 아직 확인하지 못했습니다. [이슈](https://github.com/synkle/limithop/issues)로 알려 주세요.
 
 ## 개발
 

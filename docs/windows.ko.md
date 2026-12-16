@@ -18,7 +18,7 @@
 이후는 모두 WSL 터미널 안에서 합니다. Claude Code, Codex, agy 도 WSL 안에 설치하고 로그인해야 합니다. 윈도우 쪽에 설치한 것과는 로그인과 대화 기록이 따로입니다.
 
     sudo apt install -y git python3 procps
-    git clone https://github.com/choibongseok/limithop ~/limithop
+    git clone https://github.com/synkle/limithop ~/limithop
     ~/limithop/install.sh
     echo 'eval "$($HOME/.local/bin/limithop shell-init)"' >> ~/.bashrc
 
@@ -28,7 +28,7 @@
 
 저장소를 윈도우 폴더에도 받고, 일반 PowerShell 에서 실행합니다.
 
-    git clone https://github.com/choibongseok/limithop $HOME\limithop
+    git clone https://github.com/synkle/limithop $HOME\limithop
     powershell -ExecutionPolicy RemoteSigned -File $HOME\limithop\windows\install-tray.ps1
 
 - 로그인할 때마다 자동으로 뜹니다. 끄려면 같은 명령 뒤에 `-Remove` 를 붙입니다.

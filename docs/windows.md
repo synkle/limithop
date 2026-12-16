@@ -18,7 +18,7 @@ Install WSL from an administrator PowerShell and restart:
 Do the rest inside the WSL terminal. Install and log in to Claude Code, Codex or agy there too: logins and chat history are separate from the Windows side.
 
     sudo apt install -y git python3 procps
-    git clone https://github.com/choibongseok/limithop ~/limithop
+    git clone https://github.com/synkle/limithop ~/limithop
     ~/limithop/install.sh
     echo 'eval "$($HOME/.local/bin/limithop shell-init)"' >> ~/.bashrc
 
@@ -28,7 +28,7 @@ Open a new terminal and run `limithop doctor`.
 
 Clone the repository to a Windows folder as well and run this in a normal PowerShell:
 
-    git clone https://github.com/choibongseok/limithop $HOME\limithop
+    git clone https://github.com/synkle/limithop $HOME\limithop
     powershell -ExecutionPolicy RemoteSigned -File $HOME\limithop\windows\install-tray.ps1
 
 - It starts at every login. Add `-Remove` to the same command to stop that.

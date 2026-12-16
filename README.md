@@ -2,7 +2,7 @@
 
 **Your coding agent is at 91%. limithop moves your next prompt to another model, Codex or Antigravity before you hit the wall.**
 
-[![test](https://github.com/choibongseok/limithop/actions/workflows/test.yml/badge.svg)](https://github.com/choibongseok/limithop/actions/workflows/test.yml)
+[![test](https://github.com/synkle/limithop/actions/workflows/test.yml/badge.svg)](https://github.com/synkle/limithop/actions/workflows/test.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 English | [한국어](README.ko.md)
@@ -28,14 +28,14 @@ macOS and Linux, Python 3.9 or later. On Windows, see [the Windows guide](docs/w
 With [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uv tool install git+https://github.com/choibongseok/limithop
+uv tool install git+https://github.com/synkle/limithop
 limithop init
 ```
 
 Or from a checkout:
 
 ```sh
-git clone https://github.com/choibongseok/limithop ~/limithop
+git clone https://github.com/synkle/limithop ~/limithop
 ~/limithop/install.sh
 ```
 
@@ -142,7 +142,7 @@ A Claude account with its own `dir` shares instructions, settings and chat histo
 
 ## Status
 
-Version 0.1. The automated tests cover hopping, cancelling and returning with stand-in tools. Hops from Claude Code to another model and to Codex were also tried with the real tools, using made-up usage numbers. Asking for another model in the chat was tried with the real Claude Code. Asking inside Codex or agy was not. Codex to agy was tried up to agy's folder trust prompt. A hop at a limit that was really reached, and the tray on a Windows desktop, still need reports. [Tell us how it went](https://github.com/choibongseok/limithop/issues).
+Version 0.1. The automated tests cover hopping, cancelling and returning with stand-in tools. Hops from Claude Code to another model and to Codex were also tried with the real tools, using made-up usage numbers. Asking for another model in the chat was tried with the real Claude Code. Asking inside Codex or agy was not. Codex to agy was tried up to agy's folder trust prompt. A hop at a limit that was really reached, and the tray on a Windows desktop, still need reports. [Tell us how it went](https://github.com/synkle/limithop/issues).
 
 To convert or hand over a session yourself, look at [baton](https://github.com/kaseban/baton), [Continuo](https://github.com/yoavf/continuo) and [handoff](https://github.com/TStansel/handoff).
 

@@ -291,4 +291,14 @@ MESSAGES = {
         " 선택: limithop mcp install 을 실행하면 대화 중에 사용량을 묻거나 전환을 시킬 수 있습니다",
     "MCP server; install or remove registers it with your tools":
         "MCP 서버. install, remove 로 도구에 등록하거나 해제",
+    "menubar must be one of %s.":
+        "menubar 는 %s 중 하나여야 합니다.",
+    "Menu bar shows":
+        "상단바에 표시",
+    "Numbers":
+        "숫자",
+    "Logo":
+        "로고",
+    "Logo and numbers":
+        "로고와 숫자",
 }

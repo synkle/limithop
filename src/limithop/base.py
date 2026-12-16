@@ -18,7 +18,8 @@ CACHE = STATE_DIR / "usage.json"
 SESSIONS = STATE_DIR / "sessions"
 RUNS = STATE_DIR / "runs"
 TOOLS = ("claude", "codex", "agy")
-DEFAULTS = {"warn": 80, "switch": 90, "auto_switch": True, "countdown": 10,
+MENUBAR = ("numbers", "logo", "both")
+DEFAULTS = {"menubar": "numbers", "warn": 80, "switch": 90, "auto_switch": True, "countdown": 10,
             "fallback_model": {"claude": "opus"}, "handoff_dir": str(STATE_DIR / "handoff/{context}"), "contexts": {}}
 
 
@@ -56,6 +57,8 @@ def write_json(path, data, mode: int | None = 0o600) -> None:
 
 def validate(raw: dict) -> dict:
     cfg = dict(DEFAULTS, **raw)
+    if cfg["menubar"] not in MENUBAR:
+        raise ConfigError(L("menubar must be one of %s.") % ", ".join(MENUBAR))
     acc = cfg.get("accounts")
     if not isinstance(acc, dict) or not acc:
         raise ConfigError(L("accounts needs at least one account."))

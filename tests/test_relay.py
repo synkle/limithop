@@ -1,4 +1,6 @@
 """python3 -m unittest discover -s tests  (no packages or real accounts needed)"""
+import contextlib
+import io
 import json
 import os
 import pty
@@ -20,7 +22,7 @@ for k in list(os.environ):
         del os.environ[k]
 (TMP / "home").mkdir()
 sys.path.insert(0, str(ROOT / "src"))
-from limithop import base, core, hook, install, mcp, settings  # noqa: E402
+from limithop import base, cli, core, hook, install, mcp, settings  # noqa: E402
 from limithop.tools import REGISTRY  # noqa: E402
 
 WORK = TMP / "work"
@@ -354,6 +356,25 @@ class Install(Base):
         self.assertTrue(all(install.installed(self.cfg).values()))
         install.apply(self.cfg, False)
         self.assertEqual(json.loads(s.read_text()), before)
+
+
+class Menubar(Base):
+    def title(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(["menubar"])
+        return buf.getvalue().splitlines()[0]
+
+    def test_logo_numbers_both(self):
+        put_usage(a=(40, 10), b=0, codex=5, agy=5)
+        self.assertNotIn("templateImage", self.title())
+        settings.change("menubar", "logo")
+        self.assertTrue(self.title().startswith(" | "))
+        self.assertIn("templateImage=iVBOR", self.title())
+        settings.change("menubar", "both")
+        self.assertIn("40", self.title().split("|")[0])
+        self.assertIn("templateImage", self.title())
+        self.assertRaises(base.ConfigError, settings.change, "menubar", "x")
 
 
 class Mcp(Base):

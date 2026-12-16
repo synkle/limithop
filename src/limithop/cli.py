@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import shutil
 import sys
 import time
+from pathlib import Path
 
 from . import __version__, core, install, settings
 from .i18n import L, language
-from .base import CACHE, CONFIG, RUNS, TOOLS, ConfigError, context_of, load, read_json, validate, write_json
+from .base import CACHE, CONFIG, MENUBAR, RUNS, TOOLS, ConfigError, context_of, load, read_json, validate, write_json
 from .tools import REGISTRY, binary, tool_of
 
 
@@ -137,7 +139,11 @@ def cmd_menubar(a) -> int:
     for n, x in cfg["accounts"].items():
         u = core.usage(n, cache)
         title.append({"codex": "x", "agy": "g"}.get(x["tool"], "") + (ansi(u["main"]) if u else "-"))
-    print(" ".join(title) + " | ansi=true font=Menlo size=11\n---")
+    show, icon = cfg["menubar"], ""
+    if show != "numbers":  # A template image follows the light or dark menu bar.
+        png = (Path(__file__).parent / "icon.png").read_bytes()
+        icon = " templateImage=%s width=18 height=18" % base64.b64encode(png).decode()
+    print(("" if show == "logo" else " ".join(title)) + " | ansi=true font=Menlo size=11%s\n---" % icon)
     for n, x in cfg["accounts"].items():
         e = cache.get(n) or {}
         print("%s   %s | size=13 refresh=true" % (n, x.get("email", x["tool"]).split("@")[0]))
@@ -170,6 +176,9 @@ def _menubar_settings(cfg) -> None:
         print("%s %d%%" % (text, cfg[key]))
         for v in sorted({*values, cfg[key]}):
             item(1, "%d%%" % v, "config", "set", key, v, checked=v == cfg[key])
+    print(L("Menu bar shows"))
+    for v, text in zip(MENUBAR, (L("Numbers"), L("Logo"), L("Logo and numbers"))):
+        item(1, text, "config", "set", "menubar", v, checked=v == cfg["menubar"])
     for c in settings.view(cfg)["contexts"]:
         print(L("%s: where to hop automatically") % c["label"].replace("|", "/"))
         for x in c["choices"]:

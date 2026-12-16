@@ -1,0 +1,456 @@
+"""python3 -m unittest discover -s tests  (no packages or real accounts needed)"""
+import json
+import os
+import pty
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TMP = Path(os.path.realpath(tempfile.mkdtemp(prefix="limithop-test-")))
+os.environ.update(HOME=str(TMP / "home"), LIMITHOP_CONFIG_DIR=str(TMP / "c"), LIMITHOP_STATE_DIR=str(TMP / "s"), LIMITHOP_NO_NOTIFY="1", LIMITHOP_LANG="en")
+for k in list(os.environ):
+    if k.startswith(("CLAUDE", "CODEX")) or k == "LIMITHOP_RUN":
+        del os.environ[k]
+(TMP / "home").mkdir()
+sys.path.insert(0, str(ROOT / "src"))
+from limithop import base, core, hook, install, settings  # noqa: E402
+from limithop.tools import REGISTRY  # noqa: E402
+
+WORK = TMP / "work"
+
+
+def config(**over):
+    return dict({
+        "accounts": {"a": {"tool": "claude", "dir": "~/.claude"}, "b": {"tool": "claude", "dir": "~/.claude-b"},
+                     "codex": {"tool": "codex"}, "agy": {"tool": "agy"}},
+        "contexts": {"w": {"label": "Work", "paths": [str(WORK)], "accounts": ["a", "b"], "auto": ["model", "codex", "agy"]}},
+        "countdown": 1}, **over)
+
+
+def put_usage(**accounts):
+    """a=(overall, Fable) or codex=overall"""
+    cache = {"_at": time.time()}
+    for n, v in accounts.items():
+        main, fable = v if isinstance(v, tuple) else (v, None)
+        rows = [{"name": "week", "used": main, "resets": "", "kind": "main"}]
+        if fable is not None:
+            rows.append({"name": "Fable", "used": fable, "resets": "", "kind": "model"})
+        cache[n] = {"at": time.time(), "rows": rows, "failed": False}
+    base.write_json(base.CACHE, cache)
+
+
+def transcript(model="claude-fable-5-2", sid="s1"):
+    p = TMP / "home/.claude/projects/x" / (sid + ".jsonl")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(json.dumps(d, ensure_ascii=False) for d in [
+        {"type": "user", "entrypoint": "cli", "message": {"content": "fix the login password=hunter22"}},
+        {"type": "assistant", "entrypoint": "cli", "message": {"model": model, "content": [{"type": "text", "text": "halfway done"}]}}]))
+    return str(p)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        for d in (TMP / "c", TMP / "s", WORK):
+            shutil.rmtree(d, ignore_errors=True)
+            d.mkdir()
+        base.write_json(base.CONFIG, config())
+        self.cfg = base.load()
+        # Unit tests call the hook directly, so skip the process and install checks (EndToEnd covers them).
+        for name in ("_direct", "_child"):
+            self.patch(hook, name, lambda *a: True)
+        self.not_ready = set()
+        for t in REGISTRY.values():
+            self.patch(t, "ready", lambda acc, n=t.name: "missing" if n in self.not_ready else "")
+
+    def patch(self, obj, name, value):
+        p = mock.patch.object(obj, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def supervise(self, account="a", tool="claude"):
+        d = base.RUNS / "t"
+        base.write_json(d / "run.json", {"account": account, "tool": tool, "cwd": str(WORK), "used": {tool: account}, "launch": 1})
+        os.environ["LIMITHOP_RUN"] = str(d)
+        self.addCleanup(os.environ.pop, "LIMITHOP_RUN", None)
+        return d
+
+    def prompt(self, text="next task", sid="s1", **kw):
+        return hook.handle("claude", dict({"hook_event_name": "UserPromptSubmit", "session_id": sid, "cwd": str(WORK),
+                                           "transcript_path": transcript(sid=sid), "prompt": text}, **kw))
+
+
+class Config(Base):
+    def test_same_tool_twice_in_auto_is_rejected(self):
+        c = config()
+        c["contexts"]["w"]["auto"] = ["a", "b"]
+        with self.assertRaises(base.ConfigError):
+            base.validate(c)
+
+    def test_unknown_account_and_bad_thresholds(self):
+        c = config()
+        c["contexts"]["w"]["accounts"] = ["zzz"]
+        self.assertRaises(base.ConfigError, base.validate, c)
+        self.assertRaises(base.ConfigError, base.validate, config(warn=95, switch=90))
+
+    def test_context_longest_match(self):
+        self.assertEqual(base.context_of(self.cfg, str(WORK / "x/y")), "w")
+        self.assertIsNone(base.context_of(self.cfg, str(WORK) + "2"))
+
+
+class Policy(Base):
+    def pick(self, account="a", model="claude-fable-5-2", used=None, ctx="w"):
+        o = core.auto_next(self.cfg, ctx, account, model, used or {"claude": "a"})
+        return o and (o["kind"], o["account"])
+
+    def test_order(self):
+        put_usage(a=(40, 95), b=(1, 1), codex=5, agy=5)
+        self.assertEqual(self.pick(), ("model", "a"))
+        put_usage(a=(95, 95), b=(1, 1), codex=5, agy=5)
+        self.assertEqual(self.pick(), ("tool", "codex"))
+        put_usage(a=(95, 95), b=(1, 1), codex=95, agy=5)
+        self.assertEqual(self.pick(), ("tool", "agy"))
+
+    def test_never_rotates_to_another_account_of_same_tool(self):
+        put_usage(a=(95, 95), b=(1, 1), codex=95, agy=95)
+        self.assertIsNone(self.pick())
+        # Coming through another tool still returns to this run's account only.
+        self.cfg["contexts"]["w"]["auto"] = ["model", "b", "codex"]
+        self.assertIsNone(self.pick(account="codex", model="gpt", used={"claude": "a", "codex": "codex"}))
+
+    def test_unknown_folder_stays_in_same_account(self):
+        put_usage(a=(95, 95), codex=5)
+        self.assertIsNone(self.pick(ctx=None))
+
+    def test_unknown_usage_is_not_a_target(self):
+        put_usage(a=(95, 95))
+        self.assertIsNone(self.pick())
+
+    def test_blocked_scope(self):
+        put_usage(a=(40, 50), codex=5)
+        core.mark_blocked("a", "claude-fable-5-2", "You've hit your Fable limit · resets 7pm")
+        self.assertTrue(core.is_blocked("a", "claude-fable-5-2"))
+        self.assertEqual(self.pick(), ("model", "a"))
+        core.mark_blocked("a", "claude-fable-5-2", "You've hit your weekly limit · resets 7pm")
+        self.assertEqual(self.pick(), ("tool", "codex"))
+
+    def test_failed_stale_or_missing_target_is_skipped(self):
+        put_usage(a=(95, 95), codex=5, agy=5)
+        c = base.read_json(base.CACHE)
+        c["codex"]["failed"] = True
+        base.write_json(base.CACHE, c)
+        self.assertEqual(self.pick(), ("tool", "agy"))
+        c["agy"]["at"] -= 7200
+        base.write_json(base.CACHE, c)
+        self.assertIsNone(self.pick())
+        put_usage(a=(95, 95), codex=5)
+        self.not_ready.add("codex")
+        self.assertIsNone(self.pick())
+
+    def test_both_contexts_must_allow(self):
+        self.cfg["contexts"]["strict"] = {"label": "s", "paths": [], "accounts": ["a"], "auto": ["model"]}
+        put_usage(a=(95, 95), codex=5)
+        for start, now in (("strict", "w"), ("w", "strict")):
+            self.assertIsNone(core.auto_next(self.cfg, start, "a", "fable", {"claude": "a"}, now))
+        self.assertIsNotNone(core.auto_next(self.cfg, "w", "a", "fable", {"claude": "a"}, "w"))
+
+    def test_manual_list_has_other_accounts(self):
+        put_usage(a=(95, 95), b=(10, 99), codex=5, agy=5)
+        o = core.manual_options(self.cfg, "w", "a", "fable")
+        self.assertEqual([x["account"] for x in o], ["codex", "agy", "b"] if o[0]["kind"] == "tool" else ["a", "codex", "agy", "b"])
+        self.assertEqual(o[-1]["model"], "opus")  # because b has used up Fable
+
+
+class Hook(Base):
+    def test_threshold_moves_prompt(self):
+        d = self.supervise()
+        put_usage(a=(40, 92), codex=5)
+        out = self.prompt()
+        self.assertEqual(out["decision"], "block")
+        r = base.read_json(d / "request.json")
+        self.assertEqual((r["option"]["kind"], r["prompt"], r["hit"]), ("model", "next task", False))
+
+    def test_first_prompt_uses_model_from_session_start(self):
+        self.supervise()
+        put_usage(a=(40, 92), codex=5)
+        ev = {"session_id": "new", "cwd": str(WORK), "transcript_path": str(TMP / "none.jsonl")}
+        hook.handle("claude", dict(ev, hook_event_name="SessionStart", source="startup", model="claude-fable-5-2"))
+        out = hook.handle("claude", dict(ev, hook_event_name="UserPromptSubmit", prompt="do it"))
+        self.assertEqual(out["decision"], "block")
+
+    def test_not_supervised_only_warns_once(self):
+        put_usage(a=(40, 92), codex=5)
+        self.assertIn("systemMessage", self.prompt())
+        self.assertIsNone(self.prompt())
+
+    def test_commands_attachments_and_declined_are_not_moved(self):
+        d = self.supervise()
+        put_usage(a=(40, 92), codex=5)
+        for kw in ({"text": "/usage"}, {"text": "<task-notification>x"}, {"attachments": [{"type": "image"}]}):
+            self.assertNotIn("decision", self.prompt(**kw) or {})
+        base.write_json(d / "run.json", dict(base.read_json(d / "run.json"), declined=True))
+        self.assertNotIn("decision", self.prompt() or {})
+        self.assertFalse((d / "request.json").exists())
+
+    def test_plan_mode_is_not_moved(self):
+        d = self.supervise()
+        put_usage(a=(40, 92), codex=5)
+        self.prompt(permission_mode="plan")
+        self.assertFalse((d / "request.json").exists())
+        base.write_json(d / "run.json", dict(base.read_json(d / "run.json"), bypass=True))
+        self.prompt(permission_mode="default")
+        self.assertFalse((d / "request.json").exists())
+        self.prompt(permission_mode="bypassPermissions")
+        self.assertTrue((d / "request.json").exists())
+
+    def test_nested_session_cannot_switch_parent(self):
+        d = self.supervise()
+        put_usage(a=(40, 10), codex=5)
+        self.prompt(sid="s1")
+        put_usage(a=(40, 92), codex=5)
+        self.assertNotIn("decision", self.prompt(sid="nested") or {})
+        self.assertFalse((d / "request.json").exists())
+
+    def test_limit_event(self):
+        d = self.supervise()
+        put_usage(a=(40, 50), codex=5)
+        ev = {"hook_event_name": "StopFailure", "session_id": "s1", "cwd": str(WORK), "transcript_path": transcript(), "error": "rate_limit"}
+        hook.handle("claude", dict(ev, last_assistant_message="API Error: 429 Too Many Requests"))
+        self.assertFalse((d / "request.json").exists())
+        hook.handle("claude", dict(ev, last_assistant_message="You've hit your Fable limit · resets 7pm"))
+        r = base.read_json(d / "request.json")
+        self.assertEqual((r["option"]["model"], r["hit"]), ("opus", True))
+
+    def test_stale_usage_is_ignored(self):
+        self.supervise()
+        put_usage(a=(99, 99), codex=5)
+        c = base.read_json(base.CACHE)
+        c["a"]["at"] -= 7200
+        base.write_json(base.CACHE, c)
+        self.assertIsNone(self.prompt())
+
+    def test_handoff_masks_and_is_private(self):
+        p = core.write_handoff(self.cfg, REGISTRY["claude"], str(WORK), "s1", transcript(), "t")
+        self.assertNotIn("hunter22", p.read_text())
+        self.assertIn("halfway done", p.read_text())
+        self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+
+    def test_agy_contract(self):
+        self.supervise("agy", "agy")
+        put_usage(agy=95, codex=5)
+        out = hook.handle("agy", {"hookEventName": "PreInvocation", "invocationNum": 0, "conversationId": "c1", "rootConversationId": "c1",
+                                  "cwd": str(WORK), "transcriptPath": "", "modelName": "gemini", "lastUserInput": "do it"})
+        self.assertEqual(out["terminationBehavior"], "terminate")
+
+
+class Ancestry(unittest.TestCase):
+    def test_only_the_supervised_process_counts(self):
+        # 1 ← 10 supervisor ← 20 tool ← 30 shell ← 40 nested tool ← 50 shell
+        table = {10: (1, False), 20: (10, True), 30: (20, False), 40: (30, True), 50: (40, False), 60: (1, True)}
+        self.assertTrue(hook._direct(20, 30, table))
+        self.assertFalse(hook._direct(20, 50, table))   # nested session
+        self.assertFalse(hook._direct(20, 60, table))   # unrelated process
+        table[20], table[25], table[30] = (10, False), (20, True), (25, False)
+        self.assertTrue(hook._direct(20, 30, table))    # install wrapped in node
+        self.assertIn(os.getpid(), hook._processes())
+
+
+class CodexLimit(Base):
+    def rollout(self, *events):
+        p = TMP / "r.jsonl"
+        p.write_text("\n".join(json.dumps({"type": "event_msg", "payload": e}) for e in events))
+        return REGISTRY["codex"].limit_reached(str(p))
+
+    def test_limit_detection(self):
+        full = {"type": "token_count", "rate_limits": {"limit_id": "codex", "primary": {"used_percent": 100.0}, "secondary": None}}
+        self.assertTrue(self.rollout({"type": "task_started"}, full, {"type": "task_complete"}))
+        self.assertFalse(self.rollout({"type": "task_started"}, full))
+        self.assertFalse(self.rollout(dict(full, rate_limits={"limit_id": "codex", "primary": {"used_percent": 60.0}}), {"type": "task_complete"}))
+
+
+class Settings(Base):
+    def test_toggle_and_thresholds(self):
+        s = settings.apply
+        c = s(config(), "auto.w.codex", "off")
+        self.assertEqual(c["contexts"]["w"]["auto"], ["model", "agy"])
+        self.assertEqual(s(c, "auto.w.codex", "on")["contexts"]["w"]["auto"], ["model", "agy", "codex"])
+        # Only one account per tool ever remains.
+        c = s(s(config(), "auto.w.a", "on"), "auto.w.b", "on")
+        self.assertEqual(c["contexts"]["w"]["auto"], ["model", "codex", "agy", "b"])
+        self.assertEqual((s(config(warn=80, switch=90), "switch", "70")["warn"]), 70)
+        self.assertEqual((s(config(warn=80, switch=90), "warn", "95")["switch"]), 95)
+        for k, v in (("switch", "0"), ("switch", "abc"), ("auto.w.zzz", "on"), ("auto.x.codex", "on"), ("accounts", "x"), ("auto_switch", "maybe")):
+            self.assertRaises(base.ConfigError, s, config(), k, v)
+
+    def test_change_keeps_unrelated_fields(self):
+        base.write_json(base.CONFIG, config(note="my note"))
+        settings.change("auto_switch", "off")
+        c = base.read_json(base.CONFIG)
+        self.assertEqual((c["auto_switch"], c["note"]), (False, "my note"))
+        self.assertNotIn("handoff_dir", c)
+
+    def test_windows_has_no_unix_modules(self):
+        code = ("import sys\nfor m in ('fcntl','termios','tty','pty'): sys.modules[m] = None\n"
+                "from limithop.cli import main\nsys.exit(main(['status', '--json', '--cached']))")
+        put_usage(a=(40, 92), codex=5)
+        r = subprocess.run([sys.executable, "-c", code], env=dict(os.environ, PYTHONPATH=str(ROOT / "src")), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["settings"]["switch"], 90)
+
+
+class Args(Base):
+    def test_carry(self):
+        c, x = REGISTRY["claude"].carry, REGISTRY["codex"].carry
+        self.assertEqual(c(["--permission-mode", "plan", "--model", "haiku", "--add-dir", "/a", "/b", "--verbose", "first prompt"]),
+                         ["--permission-mode", "plan", "--add-dir", "/a", "/b", "--verbose"])
+        self.assertEqual(x(["resume", "--last", "-s", "read-only", "--", "-x"]), ["-s", "read-only"])
+        self.assertIsNone(c(["--some-new-flag", "v"]))
+
+
+class Share(Base):
+    def test_profile_shares_settings_and_keeps_own_servers(self):
+        h = TMP / "home"
+        shutil.rmtree(h / ".claude-b", ignore_errors=True)
+        (h / ".claude").mkdir(exist_ok=True)
+        (h / ".claude/settings.json").write_text('{"model": "x"}')
+        (h / ".claude.json").write_text('{"mcpServers": {"main": {}}}')
+        install.apply(self.cfg, True)
+        self.assertTrue((h / ".claude-b/settings.json").is_symlink())
+        p = h / ".claude-b/.claude.json"
+        p.write_text('{"mcpServers": {"mine": {}}, "k": 1}')
+        REGISTRY["claude"].share(self.cfg["accounts"]["b"])
+        self.assertEqual(json.loads(p.read_text()), {"mcpServers": {"mine": {}, "main": {}}, "k": 1})
+        (h / ".claude.json").write_text("{broken")
+        REGISTRY["claude"].share(self.cfg["accounts"]["b"])
+        self.assertIn("mine", json.loads(p.read_text())["mcpServers"])
+
+
+class Install(Base):
+    def test_uninstall_without_config_and_removed_account(self):
+        s = TMP / "home/.codex/hooks.json"
+        s.parent.mkdir(parents=True, exist_ok=True)
+        s.write_text('{"hooks": {}}')
+        install.apply(self.cfg, True)
+        self.assertIn("limithop", s.read_text())
+        install.apply({"accounts": {}}, False)
+        self.assertNotIn("limithop", s.read_text())
+
+    def test_roundtrip_keeps_other_hooks(self):
+        s = TMP / "home/.claude/settings.json"
+        s.parent.mkdir(parents=True, exist_ok=True)
+        before = {"model": "x", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "other"}]}]}}
+        s.write_text(json.dumps(before))
+        install.apply(self.cfg, True)
+        once = json.loads(s.read_text())
+        install.apply(self.cfg, True)
+        self.assertEqual(json.loads(s.read_text()), once)
+        self.assertEqual(len(once["hooks"]["SessionStart"]), 2)
+        self.assertTrue(all(install.installed(self.cfg).values()))
+        install.apply(self.cfg, False)
+        self.assertEqual(json.loads(s.read_text()), before)
+
+
+FAKE = r'''#!%(py)s
+import json, os, subprocess, sys, time
+name = os.path.basename(sys.argv[0])
+if sys.argv[1:] == ["--help"]:
+    print("--no-daemon"); sys.exit(0)
+open(%(log)r, "a").write(json.dumps([name] + sys.argv[1:]) + "\n")
+def hook(**kw):
+    kw.update(session_id="s1", cwd=os.getcwd(), transcript_path=%(tr)r)
+    return subprocess.run([%(exe)r, "hook", name], input=json.dumps(kw), capture_output=True, text=True).stdout
+if name == "claude" and "--resume" not in sys.argv:
+    hook(hook_event_name="SessionStart", source="startup")
+    print("OUT", hook(hook_event_name="UserPromptSubmit", prompt="-next 'task'"), flush=True)
+    time.sleep(30); sys.exit(9)
+if name == "claude":
+    hook(hook_event_name="SessionStart", source="resume")
+    if "--model" in sys.argv and "block" in hook(hook_event_name="UserPromptSubmit", prompt=sys.argv[-1]):
+        time.sleep(30); sys.exit(9)  # blocked again after a model switch would loop forever
+if name == "claude" and os.environ.get("FAKE_LIMIT"):
+    hook(hook_event_name="StopFailure", error="rate_limit", last_assistant_message="You've hit your weekly limit")
+    time.sleep(30); sys.exit(9)
+print("LAST", flush=True); sys.exit(int(os.environ.get("FAKE_" + name.upper(), "0")))
+'''
+
+
+class EndToEnd(Base):
+    def drive(self, keys=b"", args=(), missing=(), **env):
+        bindir, log = TMP / "bin", TMP / "log"
+        shutil.rmtree(bindir, ignore_errors=True)
+        bindir.mkdir()
+        log.write_text("")
+        for n in ("claude", "codex"):
+            (bindir / n).write_text(FAKE % {"py": sys.executable, "log": str(log), "tr": transcript(), "exe": str(ROOT / "bin/limithop")})
+            (bindir / n).chmod(0o755)
+        for n in missing:  # Looks present but cannot run.
+            (bindir / n).write_bytes(b"\x7fELF broken")
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(WORK)
+            os.environ.update(env, PATH=str(bindir) + ":/usr/bin:/bin", LIMITHOP_PYTHON=sys.executable)
+            os.execv(str(ROOT / "bin/limithop"), ["limithop", "run", "a", "--", *args])
+        out, end, sent = b"", time.time() + 25, False
+        while time.time() < end:
+            if select.select([fd], [], [], 0.2)[0]:
+                try:
+                    d = os.read(fd, 65536)
+                except OSError:
+                    break
+                if not d:
+                    break
+                out += d
+                if keys and not sent and "n: cancel".encode() in out:
+                    os.write(fd, keys)
+                    sent = True
+        code = os.waitpid(pid, 0)[1] >> 8
+        return code, out.decode("utf-8", "replace"), [json.loads(x) for x in log.read_text().splitlines()]
+
+    ASK = "-next 'task'"
+    BACK = ["--resume", "s1", "--model", "claude-fable-5-2", "--", ASK]
+
+    def test_threshold_then_limit(self):
+        put_usage(a=(40, 92), codex=5)
+        code, out, log = self.drive(FAKE_LIMIT="1")
+        self.assertEqual([x[0] for x in log], ["claude", "claude", "codex"], out)
+        self.assertEqual(log[1][1:], ["--resume", "s1", "--model", "opus", "--", self.ASK])
+        self.assertEqual(log[2][1:3], ["--no-daemon", "--"])
+        self.assertIn("Read ", log[2][3])
+        self.assertEqual(code, 0)
+        self.assertEqual(list(base.RUNS.glob("*")), [])
+
+    def test_model_switch_does_not_repeat_and_keeps_args(self):
+        put_usage(a=(40, 92), codex=5)
+        code, out, log = self.drive(args=["--permission-mode", "acceptEdits", "first prompt"])
+        self.assertEqual((code, len(log)), (0, 2), out)
+        self.assertEqual(log[0][1:], ["--permission-mode", "acceptEdits", "first prompt"])
+        self.assertEqual(log[1][1:], ["--resume", "s1", "--model", "opus", "--permission-mode", "acceptEdits", "--", self.ASK])
+
+    def test_cancel_returns_to_same_session(self):
+        for key in (b"n", b"\x03"):
+            put_usage(a=(40, 92), codex=5)
+            code, out, log = self.drive(keys=key)
+            self.assertEqual([x[1:] for x in log[1:]], [self.BACK], out)
+            self.assertIn(self.ASK, out)
+
+    def test_broken_or_dying_target_returns_with_prompt(self):
+        for kw in ({"missing": ["codex"]}, {"FAKE_CODEX": "1"}):
+            put_usage(a=(95, 95), codex=5)
+            code, out, log = self.drive(**kw)
+            self.assertEqual(log[-1][1:], self.BACK, out)
+            self.assertIn("Returning to the original session", out)
+            self.assertEqual(code, 0)
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

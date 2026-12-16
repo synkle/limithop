@@ -1,0 +1,27 @@
+{
+  "accounts": {
+    "cc": {"tool": "claude"},
+    "cc2": {"tool": "claude", "dir": "~/.claude-accounts/second", "email": "you@example.com"},
+    "codex": {"tool": "codex"},
+    "agy": {"tool": "agy"}
+  },
+  "contexts": {
+    "company": {
+      "label": "Company",
+      "paths": ["~/repo"],
+      "accounts": ["cc"],
+      "auto": ["model", "codex"]
+    },
+    "personal": {
+      "label": "Personal",
+      "paths": ["~/my"],
+      "accounts": ["cc2"],
+      "auto": ["model", "codex", "agy"]
+    }
+  },
+  "warn": 80,
+  "switch": 90,
+  "auto_switch": true,
+  "countdown": 10,
+  "fallback_model": {"claude": "opus"}
+}

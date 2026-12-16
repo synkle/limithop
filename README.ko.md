@@ -1,0 +1,104 @@
+# limithop
+
+**코딩 에이전트 사용량이 91%일 때, 막히기 전에 다음 요청을 다른 모델이나 Codex, Antigravity 로 옮겨 줍니다.**
+
+[English](README.md) | 한국어
+
+![91%에서 요청을 Claude Code 에서 Codex 로 옮기는 예시](docs/demo.svg)
+
+Claude Code, Codex, Antigravity CLI(`agy`)의 한도를 지켜보다가, 여유가 있을 때 하던 일을 이어서 넘깁니다. 맥과 리눅스에서 돌고 python 3.9 이상이면 됩니다. 윈도우는 [윈도우 안내](docs/windows.ko.md)를 보세요.
+
+## 무엇을 하나
+
+| 시점 | 동작 |
+|---|---|
+| 80% (`warn`) | 한 번 경고합니다. |
+| 90% (`switch`) | 새 요청을 보내면 그 요청을 들고 다른 모델이나 도구로 넘어갑니다. 진행 중인 답변은 끊지 않습니다. |
+| 한도 도달 | 인계 메모를 저장하고, 중단된 일을 이어서 시킵니다. |
+
+넘어가기 전에 10초를 셉니다. Enter 는 바로 전환, `n` 은 취소입니다. 취소하면 원래 세션으로 돌아가고, 그 실행에서는 다시 묻지 않습니다.
+넘어갈 도구가 없거나 로그인이 풀렸으면 세션을 끝내지 않고, 넘어간 도구가 바로 오류로 끝나면 보내려던 요청과 함께 원래 세션으로 돌아옵니다.
+
+같은 계정의 다른 모델로 바꿀 때는 대화를 그대로 이어받습니다. 다른 도구로 넘어갈 때는 최근 요청, 마지막 답변, git 상태를 담은 메모를 읽고 시작합니다.
+
+## 설치
+
+    uv tool install git+https://github.com/choibongseok/limithop
+    limithop init
+
+uv 가 없으면 저장소를 받아 설치합니다.
+
+    git clone https://github.com/choibongseok/limithop ~/limithop
+    ~/limithop/install.sh
+
+설치가 묻는 것: 작업 용도(회사·개인 등), 폴더, 다른 도구로 자동으로 넘길지. 끝나면 셸 설정에 한 줄을 넣습니다.
+
+    eval "$(limithop shell-init)"     # ~/.zshrc 또는 ~/.bashrc
+
+그러면 설정에 적은 계정 이름이 그대로 명령이 됩니다(`claude`, `codex`, `cc` …). 자동 전환은 이 명령으로 연 세션에서만 동작합니다.
+원래 프로그램을 그냥 쓰려면 `command claude` 처럼 부릅니다.
+
+**Codex 를 쓴다면** 새 훅을 승인해야 합니다. `codex` 를 열면 나오는 확인 창이나 `/hooks` 에서 limithop 훅을 확인하고 신뢰로 표시하세요. 승인하기 전에는 Codex 로 넘어갈 때마다 확인 창이 먼저 뜨고, Codex 에서 시작하는 전환은 동작하지 않습니다.
+
+확인은 `limithop doctor`, 되돌리기는 `limithop uninstall` 입니다. 훅을 넣을 때 원본은 `~/.local/state/limithop/backup` 에 남깁니다.
+
+## 명령
+
+| 명령 | 하는 일 |
+|---|---|
+| `limithop status` | 계정별 사용률 (`--json` 가능) |
+| `limithop next` | 이 폴더의 세션을 골라 다른 모델·도구·계정으로 이어가기 |
+| `limithop run <계정> [-- 인자]` | 계정으로 도구 실행. 셸 명령이 부르는 것과 같습니다. |
+| `limithop doctor` | 설치·로그인·훅 점검 |
+| `limithop config show` / `config set <항목> <값>` | 설정 보기·바꾸기 |
+
+## 상단바·트레이
+
+모든 계정의 사용률을 늘 보여 주고, 메뉴에서 자동 전환, 경고·전환 기준, 용도별로 넘어갈 곳을 바꿀 수 있습니다.
+
+- **맥:** [SwiftBar](https://github.com/swiftbar/SwiftBar) 를 설치하고 플러그인 폴더에 `limithop.5m.sh` 를 만들어 실행 권한을 줍니다.
+
+      #!/bin/sh
+      exec "$HOME/.local/bin/limithop" menubar
+
+- **윈도우:** `windows/install-tray.ps1`. 자세한 내용은 [윈도우 안내](docs/windows.ko.md)에 있습니다.
+
+## 설정 `~/.config/limithop/config.json`
+
+예시는 `config.example.json` 에 있습니다. 자주 바꾸는 값은 명령으로도 바꿉니다.
+
+    limithop config set auto_switch off
+    limithop config set switch 85
+    limithop config set auto.company.codex on
+
+- `accounts`: 이름이 곧 명령입니다. `tool`(claude·codex·agy), `dir`(설정 폴더를 따로 쓸 때), `email`(클로드, 다르면 로그인 안내), `args`(늘 붙일 인자).
+- 클로드 계정에 `dir` 을 주면 지침·설정·대화 기록은 `~/.claude` 와 공유하고 로그인만 나눕니다. 싫으면 `"share": false`.
+- `contexts`: 폴더별 용도. `accounts` 는 그 용도에 쓰는 계정, `auto` 는 자동으로 넘어갈 순서입니다. `"model"` 은 같은 계정의 대체 모델입니다.
+- 어느 용도에도 없는 폴더에서는 다른 도구로 자동으로 넘기지 않습니다.
+- `lang`: `ko` 또는 `en`.
+- `auto_switch: false` 면 경고와 메모만 남깁니다.
+
+## 알아둘 점
+
+- **다른 도구로 넘기면 작업 내용이 그 회사로 전송됩니다.** 그래서 `auto` 의 기본값은 `["model"]` 이고, 다른 도구는 용도마다 직접 켭니다. 회사 코드는 회사 정책을 먼저 확인하세요.
+- **같은 서비스의 계정은 자동으로 바꾸지 않습니다.** 한도를 피하려고 계정을 자동으로 돌리면 이용약관의 제한 우회에 해당할 수 있어서, 설정으로도 켤 수 없게 했습니다. 다른 계정은 `limithop next` 에서 직접 고릅니다.
+- 로그인 정보는 읽거나 복사하지 않습니다. 컴퓨터마다 각 도구로 직접 로그인합니다.
+- 인계 메모에서 비밀번호처럼 보이는 값은 가리지만 완벽하지 않습니다. 메모는 본인만 읽을 수 있는 권한으로 저장합니다.
+- Codex 와 agy 는 처음 여는 폴더에서 신뢰 확인 창을 먼저 띄울 수 있습니다. 확인해야 작업이 이어집니다.
+- `/명령` 과 그림을 첨부한 요청은 옮기지 않습니다.
+- 계획 모드이거나 세션 안에서 권한을 조인 상태면 자동으로 넘기지 않습니다. 다시 띄우면 그 제한이 풀리기 때문입니다.
+- 실행할 때 준 권한·폴더 인자는 같은 도구로 이어갈 때 유지되고, 다른 도구로는 옮겨지지 않습니다. 모르는 인자가 있으면 그 실행의 자동 전환을 끕니다.
+- 세션이 다른 용도의 폴더로 옮겨 갔으면, 시작한 폴더와 지금 폴더가 모두 허용한 곳으로만 넘어갑니다.
+- Codex 는 공용 백그라운드 서버 없이(`--no-daemon`) 띄웁니다. 그래야 훅이 이 실행과 연결됩니다.
+- 전환하면 원래 세션이 끝나므로, 그 세션이 뒤에서 돌리던 작업도 함께 끝납니다.
+- 사용률은 각 도구의 조회 기능으로 5분마다 확인합니다. 모델을 부르지 않아 토큰을 쓰지 않습니다.
+
+## 현재 상태
+
+0.1 판입니다. 전환·취소·복귀는 대역 프로그램으로 자동 시험합니다. 클로드에서 다른 모델과 Codex 로 넘어가는 것은 사용량 숫자만 꾸며 실제 도구로 확인했고, Codex 에서 agy 로는 agy 의 폴더 신뢰 창까지 확인했습니다. 실제로 한도에 걸린 상황과 윈도우 화면의 트레이는 아직 확인하지 못했습니다. [이슈](https://github.com/choibongseok/limithop/issues)로 알려 주세요.
+
+## 개발
+
+    python3 -m unittest discover -s tests
+
+도구별 차이는 `tools.py`, 넘어갈 곳을 정하는 규칙은 `core.py` 의 `auto_next`, 세션 교체는 `run.py` 에 있습니다.

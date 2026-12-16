@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "limithop"
+dynamic = ["version"]
+description = "Hop from Claude Code to another model, Codex or Antigravity before you hit the usage limit, with your prompt and context."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+authors = [{ name = "Bongseok Choi" }]
+keywords = ["claude-code", "codex", "antigravity", "usage-limit", "rate-limit", "ai-agents", "cli"]
+classifiers = ["Environment :: Console", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Topic :: Software Development"]
+
+[project.urls]
+Homepage = "https://github.com/choibongseok/limithop"
+
+[project.scripts]
+limithop = "limithop.cli:main"
+
+[tool.hatch.version]
+path = "src/limithop/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/limithop"]

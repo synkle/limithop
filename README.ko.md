@@ -4,7 +4,9 @@
 
 [English](README.md) | 한국어
 
-![91%에서 요청을 Claude Code 에서 Codex 로 옮기는 예시](docs/demo.svg)
+![Claude Code 에 친 요청이 Codex 로 넘어가 이어지는 실제 녹화](docs/demo.svg)
+
+<sub>실제 화면이고 기다리는 시간만 줄였습니다. 이 계정이 84%여서 전환 기준을 80%로 낮추고 찍었습니다.</sub>
 
 Claude Code, Codex, Antigravity CLI(`agy`)의 한도를 지켜보다가, 여유가 있을 때 하던 일을 이어서 넘깁니다. 맥과 리눅스에서 돌고 python 3.9 이상이면 됩니다. 윈도우는 [윈도우 안내](docs/windows.ko.md)를 보세요.
 

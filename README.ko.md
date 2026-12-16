@@ -25,6 +25,14 @@ Claude Code, Codex, Antigravity CLI(`agy`)의 한도를 지켜보다가, 여유�
 
 ## 설치
 
+**AI 에게 맡기기.** Claude Code, Codex, agy 에 아래 문장을 그대로 붙여 넣으세요.
+
+```text
+https://raw.githubusercontent.com/synkle/limithop/main/docs/agents.md 를 읽고, 그 안내대로 이 컴퓨터에 limithop 을 설치해줘.
+```
+
+다른 회사 도구로 넘기는 설정은 켜기 전에 먼저 물어봅니다. 직접 설치하려면 다음과 같이 합니다.
+
     uv tool install git+https://github.com/synkle/limithop
     limithop init
 

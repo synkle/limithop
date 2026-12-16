@@ -1,0 +1,106 @@
+# Set up limithop (instructions for AI agents)
+
+You are reading this because a user asked you to install limithop on their computer. limithop watches the usage limits of Claude Code, Codex and Antigravity CLI (`agy`) and moves the next prompt to another model or tool before a limit is reached.
+
+Work through the steps in order. Talk to the user in their language. Stop and show the error if a step fails.
+
+## Rules
+
+- Ask before you turn on a hop to another tool. It sends the user's work to another company (Codex: OpenAI, agy: Google, Claude: Anthropic).
+- Ask before you edit `~/.zshrc` or `~/.bashrc`.
+- Never read, copy or print login files or tokens. limithop uses the logins that already exist.
+- Do not trust the Codex hooks for the user. They do that themselves in step 6.
+- Do not set up automatic switching between accounts of the same service. limithop refuses it on purpose.
+
+## 1. Check the computer
+
+```sh
+uname -s; python3 --version; command -v uv claude codex agy
+```
+
+You need macOS or Linux, Python 3.9 or later, and at least one of `claude`, `codex` and `agy`. On Windows only the usage tray works natively: follow [windows.md](windows.md) instead, or do these steps inside WSL.
+
+## 2. Install
+
+With uv:
+
+```sh
+uv tool install git+https://github.com/synkle/limithop
+limithop init --yes
+```
+
+Without uv:
+
+```sh
+git clone https://github.com/synkle/limithop ~/limithop
+~/limithop/install.sh --yes
+```
+
+This writes `~/.config/limithop/config.json` and adds hooks to the tools that are installed. Existing hooks stay, and the original files are copied to `~/.local/state/limithop/backup`. If `limithop` is not found, use `~/.local/bin/limithop` and tell the user to add `~/.local/bin` to their PATH.
+
+## 3. Ask where hops may go
+
+Right now limithop only switches to another model on the same account. Ask the user:
+
+1. Which folders hold their projects, and do they want to keep groups apart, such as work and personal?
+2. For each group, may limithop hand work over to Codex or agy? Name the company that would receive it.
+
+If they want this, add one entry per group to `contexts` in `~/.config/limithop/config.json` and leave the rest of the file as it is:
+
+```json
+"contexts": {
+  "work": {"label": "Work", "paths": ["~/work"], "accounts": ["claude"], "auto": ["model"]},
+  "personal": {"label": "Personal", "paths": ["~/code"], "accounts": ["claude", "codex"], "auto": ["model", "codex"]}
+}
+```
+
+- `accounts` and `auto` use the names under `accounts` in the same file. `"model"` means another model on the same account.
+- `auto` is the order to try. List at most one account per tool.
+
+Check it with `limithop config show`, which reports mistakes.
+
+## 4. Add the shell commands
+
+With the user's permission, add this line once to `~/.zshrc` (zsh) or `~/.bashrc` (bash):
+
+```sh
+eval "$(limithop shell-init)"
+```
+
+Hopping only works in sessions started after this, from a new terminal, with the plain commands `claude`, `codex` and `agy`.
+
+## 5. Add the MCP server
+
+```sh
+limithop mcp install
+```
+
+New sessions can then answer "how much of my limits is left?" and act on "hand this to Codex".
+
+## 6. Check and report
+
+```sh
+limithop doctor
+limithop status
+```
+
+Tell the user:
+
+- what you installed, which files changed, and which stops are allowed in which folders;
+- to open a **new terminal**, because the session you are in now cannot hop;
+- if they use Codex: to open `codex`, review the limithop hooks in `/hooks` and trust them. Codex does not run them before that;
+- that they get a warning at 80%, a hop with a 10 second countdown at 90%, and that `n` cancels it;
+- that `limithop uninstall` removes the hooks and the MCP server.
+
+## Later requests
+
+| The user wants | Do |
+|---|---|
+| Other thresholds | `limithop config set warn 70`, `limithop config set switch 85` |
+| Warnings only | `limithop config set auto_switch off` |
+| To allow or forbid a stop | `limithop config set auto.<context>.<account> on` or `off` (ask first for `on`) |
+| To continue an old session | They run `limithop next` in that folder: it asks questions, so you cannot run it for them |
+| To update | `uv tool upgrade limithop`, or `git -C ~/limithop pull` |
+| To remove it | `limithop uninstall`, then delete the `shell-init` line |
+
+More detail: [README](../README.md).

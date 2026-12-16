@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [{ name = "Bongseok Choi" }]
-keywords = ["claude-code", "codex", "antigravity", "usage-limit", "rate-limit", "ai-agents", "cli"]
+keywords = ["claude-code", "codex", "antigravity", "usage-limit", "rate-limit", "ai-agents", "mcp", "mcp-server", "cli"]
 classifiers = ["Environment :: Console", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Topic :: Software Development"]
 
 [project.urls]

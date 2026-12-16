@@ -188,7 +188,8 @@ def run(cfg: dict, account: str, args=(), model=None, resume=None, prompt=None) 
             _terminate(child)
             child = 0
             termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-            back = (account, req.get("model") if tool_of(cfg, account).name != "agy" else None, req["sid"], req["prompt"] or None)
+            back = (account, req.get("model") if tool_of(cfg, account).name != "agy" else None, req["sid"],
+                    None if req.get("asked") else req["prompt"] or None)  # A cancelled request from the chat should not run there.
             print(RESET + L("[limithop] %s\n  Next: %s (%d%% used)") % (req["reason"], opt["label"], opt["used"]))
             switches = [t for t in switches if t > time.time() - 600] + [time.time()]
             if why or len(switches) > MAX_SWITCHES:

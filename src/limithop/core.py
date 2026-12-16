@@ -125,27 +125,31 @@ def _account(cfg, name, cache, ceiling, kind, label):
         return {"kind": kind, "account": name, "model": _model_for(cfg, name, u), "used": u["main"], "label": label}
 
 
-def auto_next(cfg: dict, context: str | None, account: str, model: str, used: dict, also: str | None = None) -> dict | None:
-    """Where to hop automatically. Never picks another account of the same tool.
+def stops(cfg: dict, context: str | None, account: str, model: str, used: dict, also: str | None = None, ceiling: int | None = None):
+    """Allowed stops with room, in the user's order. Never another account of the same tool.
 
     used maps each tool to the account this run started with, so coming back through another tool
     returns to the original account only. context belongs to the folder the run started in. If the session
     moved to a folder of another context (also), only stops allowed by both are considered.
     """
-    cache = read_json(CACHE, {}) or {}
+    cache, ceiling = read_json(CACHE, {}) or {}, ceiling or cfg["switch"]
     tool = cfg["accounts"][account]["tool"]
     for item in cfg["contexts"][context]["auto"] if context else ["model"]:
         if item == "model":
-            opt = _same_account(cfg, account, model, cache, cfg["switch"])
+            opt = _same_account(cfg, account, model, cache, ceiling)
         else:
             t = cfg["accounts"][item]["tool"]
             if t == tool or (also and item not in cfg["contexts"][also]["auto"]):
                 continue
             name = used.get(t, item)
-            opt = _account(cfg, name, cache, cfg["switch"], "tool", L("Hand over to %s") % name)
+            opt = _account(cfg, name, cache, ceiling, "tool", L("Hand over to %s") % name)
         if opt:
-            return opt
-    return None
+            yield opt
+
+
+def auto_next(*args) -> dict | None:
+    """Where to hop automatically: the first of stops()."""
+    return next(stops(*args), None)
 
 
 def would_loosen(run: dict, mode: str) -> bool:

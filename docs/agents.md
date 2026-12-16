@@ -7,7 +7,7 @@ Work through the steps in order. Talk to the user in their language. Stop and sh
 ## Rules
 
 - Ask before you turn on a hop to another tool. It sends the user's work to another company (Codex: OpenAI, agy: Google, Claude: Anthropic).
-- Ask before you edit `~/.zshrc` or `~/.bashrc`.
+- Ask before you edit `~/.zshrc` or `~/.bashrc`, and before you add the MCP server.
 - Never read, copy or print login files or tokens. limithop uses the logins that already exist.
 - Do not trust the Codex hooks for the user. They do that themselves in step 7.
 - Do not set up automatic switching between accounts of the same service. limithop refuses it on purpose.
@@ -88,13 +88,21 @@ eval "$(limithop shell-init)"
 
 Hopping only works in sessions started after this, from a new terminal, with the account names as commands (`claude`, `codex`, `agy`, `claude-work` …).
 
-## 6. Add the MCP server
+## 6. Ask about the MCP server
+
+Ask the user whether they want to connect the limithop MCP server. Tell them:
+
+- what it adds: in a new session they can ask "how much of my limits is left?" or say "hand this to Codex", and the agent can find and pick up their earlier sessions in a folder;
+- what it changes: one entry named `limithop` in the MCP settings of each installed tool (Claude Code, Codex, agy), once per profile;
+- what it cannot do: change settings, or hop to a stop they did not allow in step 3.
+
+Only if they say yes:
 
 ```sh
 limithop mcp install
 ```
 
-New sessions can then answer "how much of my limits is left?" and act on "hand this to Codex".
+If they say no, skip this step. Everything else works without it, and they can run the command later.
 
 ## 7. Check and report
 
@@ -109,6 +117,7 @@ Tell the user:
 - to open a **new terminal**, because the session you are in now cannot hop;
 - if they use Codex: to open `codex`, review the limithop hooks in `/hooks` and trust them. Codex does not run them before that;
 - that they get a warning at 80%, a hop with a 10 second countdown at 90%, and that `n` cancels it;
+- whether the MCP server was added, and that `limithop mcp remove` takes it out again;
 - that `limithop uninstall` removes the hooks and the MCP server.
 
 ## Later requests

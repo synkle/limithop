@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs straight from the checkout and finds it even through symlinks.
+f=$0
+while [ -L "$f" ]; do
+  l=$(readlink "$f"); case $l in /*) f=$l ;; *) f=$(dirname "$f")/$l ;; esac
+done
+root=$(cd "$(dirname "$f")/.." && pwd)
+py=${LIMITHOP_PYTHON:-}
+[ -n "$py" ] || { [ -r "$root/.python" ] && read -r py < "$root/.python"; }  # the Python picked by install.sh
+[ -n "$py" ] && [ -x "$py" ] || py=python3
+PYTHONPATH="$root/src" PYTHONDONTWRITEBYTECODE=1 exec "$py" -s -m limithop "$@"

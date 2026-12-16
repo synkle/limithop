@@ -105,6 +105,7 @@ Claude Code, Codex, agy 에 로컬 MCP 서버를 등록합니다. 새로 연 세
 - 클로드 계정에 `dir` 을 주면 지침·설정·대화 기록은 `~/.claude` 와 공유하고 로그인만 나눕니다. 싫으면 `"share": false`.
 - `contexts`: 폴더별 용도. `accounts` 는 그 용도에 쓰는 계정, `auto` 는 자동으로 넘어갈 순서입니다. `"model"` 은 같은 계정의 대체 모델입니다.
 - 어느 용도에도 없는 폴더에서는 다른 도구로 자동으로 넘기지 않습니다.
+- `menubar`: 맥 상단바에 보일 것. `numbers`(기본), `logo`, `both`.
 - `lang`: `ko` 또는 `en`.
 - `auto_switch: false` 면 경고와 메모만 남깁니다.
 

@@ -135,6 +135,7 @@ Both show every account and let you change thresholds and allowed stops.
 | `contexts` | `paths`, the `accounts` used there and `auto`, the ordered list of stops. `"model"` means the fallback model |
 | `warn`, `switch`, `countdown` | 80, 90 and 10 by default |
 | `auto_switch` | `false` keeps the warnings and memos only |
+| `menubar` | What the macOS menu bar shows: `numbers` (default), `logo` or `both` |
 | `lang` | `en` or `ko` |
 
 A Claude account with its own `dir` shares instructions, settings and chat history with `~/.claude`, and only the login is separate. Set `"share": false` to keep everything apart.

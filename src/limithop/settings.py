@@ -5,7 +5,7 @@ import copy
 import json
 
 from .i18n import L, language
-from .base import CONFIG, SESSIONS, ConfigError, load, read_json, validate, write_json
+from .base import CONFIG, MENUBAR, SESSIONS, ConfigError, load, read_json, validate, write_json
 
 ON, OFF = ("on", "true", "1"), ("off", "false", "0")
 
@@ -24,7 +24,7 @@ def choices(cfg: dict, context: str) -> list[str]:
 
 
 def apply(raw: dict, key: str, value: str) -> dict:
-    """auto_switch on|off, warn 80, switch 90, countdown 10, auto.<context>.<account|model> on|off"""
+    """auto_switch on|off, warn 80, switch 90, countdown 10, menubar numbers|logo|both, auto.<context>.<account|model> on|off"""
     raw = copy.deepcopy(raw)
     if key == "auto_switch":
         raw[key] = _bool(value)
@@ -38,6 +38,10 @@ def apply(raw: dict, key: str, value: str) -> dict:
             raw["switch"] = warn
         if key == "switch" and warn > switch:
             raw["warn"] = switch
+    elif key == "menubar":
+        if value not in MENUBAR:
+            raise ConfigError(L("menubar must be one of %s.") % ", ".join(MENUBAR))
+        raw[key] = value
     elif key.startswith("auto."):
         context, _, item = key[5:].rpartition(".")
         cfg = validate(copy.deepcopy(raw))

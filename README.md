@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" width="96" alt="limithop logo"></p>
+
 # limithop
 
 **Your coding agent is at 91%. limithop moves your next prompt to another model, Codex or Antigravity before you hit the wall.**

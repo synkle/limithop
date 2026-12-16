@@ -42,6 +42,23 @@ uv 가 없으면 저장소를 받아 설치합니다.
 
 확인은 `limithop doctor`, 되돌리기는 `limithop uninstall` 입니다. 훅을 넣을 때 원본은 `~/.local/state/limithop/backup` 에 남깁니다.
 
+## 대화로 시키기 (MCP)
+
+    limithop mcp install
+
+Claude Code, Codex, agy 에 로컬 MCP 서버를 등록합니다. 새로 연 세션부터 이렇게 말하면 됩니다.
+
+| 이렇게 말하면 | 쓰는 도구 |
+|---|---|
+| "한도 얼마나 남았어?" | `usage` |
+| "이거 코덱스로 넘겨서 테스트 마무리해줘" | `hop` |
+| "여기서 클로드로 뭐 하고 있었지?" | `sessions` |
+| "그 세션 이어서 하자" | `handoff` |
+
+전환은 지금 답변이 끝난 뒤 시작하고, 똑같이 카운트다운 중에 취소할 수 있습니다. AI 는 직접 허용한 곳으로만 넘길 수 있고 설정은 바꾸지 못합니다. `hop` 은 limithop 으로 연 세션에서만 되고, 나머지 셋은 어디서나 됩니다.
+
+다른 MCP 클라이언트에는 명령 `limithop`, 인자 `mcp` 로 등록합니다. 해제는 `limithop mcp remove` 입니다.
+
 ## 명령
 
 | 명령 | 하는 일 |
@@ -49,6 +66,7 @@ uv 가 없으면 저장소를 받아 설치합니다.
 | `limithop status` | 계정별 사용률 (`--json` 가능) |
 | `limithop next` | 이 폴더의 세션을 골라 다른 모델·도구·계정으로 이어가기 |
 | `limithop run <계정> [-- 인자]` | 계정으로 도구 실행. 셸 명령이 부르는 것과 같습니다. |
+| `limithop mcp install` / `mcp remove` | MCP 서버 등록·해제 |
 | `limithop doctor` | 설치·로그인·훅 점검 |
 | `limithop config show` / `config set <항목> <값>` | 설정 보기·바꾸기 |
 
@@ -95,10 +113,10 @@ uv 가 없으면 저장소를 받아 설치합니다.
 
 ## 현재 상태
 
-0.1 판입니다. 전환·취소·복귀는 대역 프로그램으로 자동 시험합니다. 클로드에서 다른 모델과 Codex 로 넘어가는 것은 사용량 숫자만 꾸며 실제 도구로 확인했고, Codex 에서 agy 로는 agy 의 폴더 신뢰 창까지 확인했습니다. 실제로 한도에 걸린 상황과 윈도우 화면의 트레이는 아직 확인하지 못했습니다. [이슈](https://github.com/choibongseok/limithop/issues)로 알려 주세요.
+0.1 판입니다. 전환·취소·복귀는 대역 프로그램으로 자동 시험합니다. 클로드에서 다른 모델과 Codex 로 넘어가는 것은 사용량 숫자만 꾸며 실제 도구로 확인했고, Codex 에서 agy 로는 agy 의 폴더 신뢰 창까지 확인했습니다. 대화로 다른 모델로 바꾸는 것은 실제 Claude Code 에서 확인했고, Codex 와 agy 안에서 시키는 것은 아직입니다. 실제로 한도에 걸린 상황과 윈도우 화면의 트레이는 아직 확인하지 못했습니다. [이슈](https://github.com/choibongseok/limithop/issues)로 알려 주세요.
 
 ## 개발
 
     python3 -m unittest discover -s tests
 
-도구별 차이는 `tools.py`, 넘어갈 곳을 정하는 규칙은 `core.py` 의 `auto_next`, 세션 교체는 `run.py` 에 있습니다.
+도구별 차이는 `tools.py`, 넘어갈 곳을 정하는 규칙은 `core.py` 의 `auto_next`, 세션 교체는 `run.py`, MCP 도구는 `mcp.py` 에 있습니다.

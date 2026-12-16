@@ -4,15 +4,16 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import time
 import sys
 from pathlib import Path
 
 from .i18n import L
 from .base import HOME, STATE_DIR, read_json, real, write_json
-from .tools import REGISTRY
+from .tools import REGISTRY, binary
 
-EVENTS = {"claude": ("SessionStart", "UserPromptSubmit", "StopFailure"),
+EVENTS = {"claude": ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure"),
           "codex": ("SessionStart", "UserPromptSubmit", "Stop"),
           "agy": ("SessionStart", "PreInvocation", "Stop")}
 
@@ -118,3 +119,29 @@ def installed(cfg: dict) -> dict:
     for tool, path in targets(cfg):
         out[str(path)] = path.exists() and command(tool) in json.dumps(json.loads(path.read_text() or "{}"), ensure_ascii=False).replace('\\"', '"')
     return out
+
+
+def mcp(cfg: dict, install: bool) -> list[str]:
+    """Register the MCP server with each tool's own command, once per profile."""
+    done, marker = [], STATE_DIR / "mcp.json"
+    if not install and not marker.exists():
+        return done
+    for tool, acc in {(a["tool"], REGISTRY[a["tool"]].home(a)): a for a in cfg["accounts"].values()}.items():
+        t, scope = REGISTRY[tool[0]], ["-s", "user"] if tool[0] == "claude" else []
+        sep = [] if t.name == "agy" else ["--"]
+
+        def call(*args):
+            try:
+                return subprocess.run([binary(t.name) or t.name, "mcp", *args], env=t.clean_env(acc), stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=60).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                return False
+        ok = call("remove", *scope, "limithop")  # Claude refuses to add a name twice.
+        if install:
+            ok = call("add", *scope, "limithop", *sep, str(executable()), "mcp")
+        done.append("%s: %s (%s)" % ((L("MCP server added") if install else L("MCP server removed")) if ok else L("MCP server unchanged"), t.name, tool[1]))
+    if install:
+        write_json(marker, True)
+    else:
+        marker.unlink()
+    return done

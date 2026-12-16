@@ -222,7 +222,7 @@ class Claude(Tool):
         return t
 
     def event(self, d):
-        kind = {"SessionStart": "start", "UserPromptSubmit": "prompt", "StopFailure": "limit"}.get(d.get("hook_event_name"))
+        kind = {"SessionStart": "start", "UserPromptSubmit": "prompt", "StopFailure": "limit", "Stop": "stop"}.get(d.get("hook_event_name"))
         err = d.get("last_assistant_message") or d.get("error_details") or ""
         if kind == "limit" and not (d.get("error") == "billing_error" or (d.get("error") == "rate_limit" and LIMIT.search(err))):
             kind = None  # A temporary 429 is not a usage limit.
@@ -338,8 +338,8 @@ class Codex(Tool):
 
     def event(self, d):
         tr = d.get("transcript_path") or ""
-        kind = {"SessionStart": "start", "UserPromptSubmit": "prompt"}.get(d.get("hook_event_name"))
-        if d.get("hook_event_name") == "Stop" and self.limit_reached(tr):
+        kind = {"SessionStart": "start", "UserPromptSubmit": "prompt", "Stop": "stop"}.get(d.get("hook_event_name"))
+        if kind == "stop" and self.limit_reached(tr):
             kind = "limit"
         return {"type": kind, "sid": d.get("session_id"), "cwd": d.get("cwd"), "transcript": tr, "source": d.get("source"),
                 "prompt": d.get("prompt") or "", "attachments": False, "error": "", "model": d.get("model") or "", "mode": d.get("permission_mode") or "",
@@ -436,7 +436,7 @@ class Agy(Tool):
 
     def event(self, d):
         name = d.get("hookEventName")
-        kind = {"SessionStart": "start", "PreInvocation": "prompt"}.get(name)
+        kind = {"SessionStart": "start", "PreInvocation": "prompt", "Stop": "stop"}.get(name)
         if name == "Stop" and d.get("terminationReason") == "ERROR" and LIMIT.search(d.get("error") or ""):
             kind = "limit"
         ask = re.sub(r"</?USER_REQUEST>", "", d.get("lastUserInput") or "").strip()

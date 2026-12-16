@@ -20,7 +20,7 @@ for k in list(os.environ):
         del os.environ[k]
 (TMP / "home").mkdir()
 sys.path.insert(0, str(ROOT / "src"))
-from limithop import base, core, hook, install, settings  # noqa: E402
+from limithop import base, core, hook, install, mcp, settings  # noqa: E402
 from limithop.tools import REGISTRY  # noqa: E402
 
 WORK = TMP / "work"
@@ -64,7 +64,7 @@ class Base(unittest.TestCase):
         self.cfg = base.load()
         # Unit tests call the hook directly, so skip the process and install checks (EndToEnd covers them).
         for name in ("_direct", "_child"):
-            self.patch(hook, name, lambda *a: True)
+            self.patch(hook, name, lambda *a, **kw: True)
         self.not_ready = set()
         for t in REGISTRY.values():
             self.patch(t, "ready", lambda acc, n=t.name: "missing" if n in self.not_ready else "")
@@ -356,6 +356,80 @@ class Install(Base):
         self.assertEqual(json.loads(s.read_text()), before)
 
 
+class Mcp(Base):
+    def call(self, tool, **args):
+        r = mcp.answer({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}})["result"]
+        text = r["content"][0]["text"]
+        return text if r["isError"] else json.loads(text)
+
+    def session(self, **usage):
+        put_usage(**dict({"a": (10, 10), "b": 0, "codex": 5, "agy": 5}, **usage))
+        d = self.supervise()
+        base.write_json(d / "child.json", {"launch": 1, "pid": 1})
+        base.write_json(d / "session.json", {"launch": 1, "sid": "s1", "transcript": transcript(), "cwd": str(WORK), "mode": ""})
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(WORK)
+        return d
+
+    def stop(self):
+        return hook.handle("claude", {"hook_event_name": "Stop", "session_id": "s1", "cwd": str(WORK), "transcript_path": transcript()})
+
+    def test_stdio(self):
+        msgs = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}, {"method": "notifications/initialized"},
+                {"id": 2, "method": "tools/list"}, {"id": 3, "method": "nope"}]
+        text = "\n".join(json.dumps(dict(m, jsonrpc="2.0")) for m in msgs) + "\nnot json\n[]\n"
+        p = subprocess.run([str(ROOT / "bin/limithop"), "mcp"], input=text, capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, LIMITHOP_PYTHON=sys.executable))
+        out = [json.loads(x) for x in p.stdout.splitlines()]
+        self.assertEqual([x["id"] for x in out], [1, 2, 3, None, None], p.stderr)
+        self.assertEqual(out[0]["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual({t["name"] for t in out[1]["result"]["tools"]}, set(mcp.CALLS))
+
+    def test_usage_lists_allowed_stops_only(self):
+        self.session()
+        r = self.call("usage")
+        self.assertEqual([s["to"] for s in r["hop"]["stops"]], ["model", "codex", "agy"])
+        self.assertEqual(r["this_account"], "a")
+
+    def test_hop_waits_for_the_end_of_the_answer(self):
+        d = self.session()
+        self.assertIn("next", self.call("hop", to="codex", next="finish it"))
+        self.assertFalse((d / "request.json").exists())
+        self.stop()
+        r = base.read_json(d / "request.json")
+        self.assertEqual((r["option"]["account"], r["prompt"]), ("codex", "finish it"))
+
+    def test_new_prompt_drops_the_hop(self):
+        d = self.session()
+        self.call("hop", to="codex")
+        self.prompt()
+        self.stop()
+        self.assertFalse((d / "request.json").exists())
+
+    def test_hop_refuses(self):
+        d = self.session(codex=99)
+        self.assertIn("Cannot hop to b", self.call("hop", to="b"))  # another account of the same service
+        self.assertIn("Cannot hop to codex", self.call("hop", to="codex"))  # full
+        base.write_json(d / "session.json", dict(base.read_json(d / "session.json"), mode="plan"))
+        self.assertIn("tighter permissions", self.call("hop"))
+        shutil.rmtree(d)
+        self.assertIn("not started through limithop", self.call("hop"))
+
+    def test_contexts_stay_apart(self):
+        self.session()
+        self.assertIn("outside the context", self.call("sessions", folder=str(TMP / "home")))
+
+    def test_handoff(self):
+        self.session()
+        self.patch(REGISTRY["claude"], "sessions", lambda acc, cwd: [("s1", transcript())])
+        s = self.call("sessions")["sessions"]
+        self.assertEqual([x["session"] for x in s], ["s1"])
+        memo = self.call("handoff", session="s1")["memo"]
+        self.assertIn("halfway done", memo)
+        self.assertNotIn("hunter22", memo)
+        self.assertIn("No such session", self.call("handoff", session="../../x"))
+
+
 FAKE = r'''#!%(py)s
 import json, os, subprocess, sys, time
 name = os.path.basename(sys.argv[0])
@@ -367,6 +441,13 @@ def hook(**kw):
     return subprocess.run([%(exe)r, "hook", name], input=json.dumps(kw), capture_output=True, text=True).stdout
 if name == "claude" and "--resume" not in sys.argv:
     hook(hook_event_name="SessionStart", source="startup")
+    if os.environ.get("FAKE_MCP"):  # The user asks for a hop in the chat. Like Codex, do not pass LIMITHOP_RUN on.
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "hop", "arguments": {"to": os.environ["FAKE_MCP"], "next": "finish it"}}}
+        env = {k: v for k, v in os.environ.items() if k != "LIMITHOP_RUN"}
+        print("MCP", subprocess.run([%(exe)r, "mcp"], input=json.dumps(call) + "\n", env=env, capture_output=True, text=True).stdout)
+        time.sleep(1.5); print("STILL HERE", flush=True)  # nothing may happen before the answer ends
+        hook(hook_event_name="Stop")
+        time.sleep(30); sys.exit(9)
     print("OUT", hook(hook_event_name="UserPromptSubmit", prompt="-next 'task'"), flush=True)
     time.sleep(30); sys.exit(9)
 if name == "claude":
@@ -431,6 +512,15 @@ class EndToEnd(Base):
         self.assertEqual((code, len(log)), (0, 2), out)
         self.assertEqual(log[0][1:], ["--permission-mode", "acceptEdits", "first prompt"])
         self.assertEqual(log[1][1:], ["--resume", "s1", "--model", "opus", "--permission-mode", "acceptEdits", "--", self.ASK])
+
+    def test_hop_asked_in_chat(self):
+        put_usage(a=(10, 10), codex=5)
+        code, out, log = self.drive(FAKE_MCP="codex")
+        self.assertEqual([x[0] for x in log], ["claude", "codex"], out)
+        self.assertIn("STILL HERE", out)
+        self.assertIn("finish it", log[1][3])
+        code, out, log = self.drive(FAKE_MCP="codex", keys=b"n")
+        self.assertEqual(log[1][1:], ["--resume", "s1", "--model", "claude-fable-5-2"], out)
 
     def test_cancel_returns_to_same_session(self):
         for key in (b"n", b"\x03"):

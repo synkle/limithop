@@ -72,6 +72,7 @@ def cmd_init(a) -> int:
     print(L("\nWhat is left\n 1. Add to ~/.zshrc or ~/.bashrc: eval \"$(limithop shell-init)\""))
     if any(x["tool"] == "codex" for x in cfg["accounts"].values()):
         print(L(" 2. Open codex and trust the limithop hooks in /hooks (Codex skips new hooks until you do)"))
+    print(L(" Optional: limithop mcp install, to ask for usage or a hop in the chat"))
     print(L(" Check: limithop doctor"))
     return 0
 
@@ -81,7 +82,7 @@ def cmd_uninstall(a) -> int:
         cfg = load()
     except ConfigError:
         cfg = {"accounts": {}}
-    print("\n".join(install.apply(cfg, False)))
+    print("\n".join(install.apply(cfg, False) + install.mcp(cfg, False)))
     link = os.path.expanduser("~/.local/bin/limithop")
     if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(os.path.join(os.path.dirname(__file__), "../../bin/limithop")):
         # only the link made by install.sh; uv and pipx manage their own
@@ -256,6 +257,14 @@ def cmd_hook(a) -> int:
     return 0
 
 
+def cmd_mcp(a) -> int:
+    if a.action:
+        print("\n".join(install.mcp(load(), a.action == "install")) or L("Nothing to remove."))
+        return 0
+    from .mcp import serve
+    return serve()
+
+
 # ---------- doctor ----------
 
 def cmd_doctor(a) -> int:
@@ -317,6 +326,7 @@ def main(argv=None) -> int:
     s.add_argument("value", nargs="?")
     cmd("refresh", cmd_refresh, L("look up usage now")).add_argument("--if-older", type=int, default=0)
     cmd("hook", cmd_hook, L("internal: called by the tools' hooks")).add_argument("tool", choices=TOOLS)
+    cmd("mcp", cmd_mcp, L("MCP server; install or remove registers it with your tools")).add_argument("action", nargs="?", choices=("install", "remove"))
     cmd("uninstall", cmd_uninstall, L("remove the hooks"))
     argv = list(sys.argv[1:] if argv is None else argv)
     rest = None

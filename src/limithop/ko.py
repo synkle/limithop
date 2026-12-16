@@ -277,4 +277,18 @@ MESSAGES = {
         "로그인된 계정이 %s 이 아닙니다: %s",
     "not logged in":
         "로그인 안 됨",
+    "You asked to hop.":
+        "전환을 요청하셨습니다.",
+    "MCP server added":
+        "MCP 서버 등록",
+    "MCP server removed":
+        "MCP 서버 등록 해제",
+    "MCP server unchanged":
+        "MCP 서버 변경 실패 또는 없음",
+    "Nothing to remove.":
+        "해제할 것이 없습니다.",
+    " Optional: limithop mcp install, to ask for usage or a hop in the chat":
+        " 선택: limithop mcp install 을 실행하면 대화 중에 사용량을 묻거나 전환을 시킬 수 있습니다",
+    "MCP server; install or remove registers it with your tools":
+        "MCP 서버. install, remove 로 도구에 등록하거나 해제",
 }

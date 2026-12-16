@@ -77,11 +77,22 @@ def _account(cfg, tool, ev, sup) -> str | None:
     return next((n for n, a in cfg["accounts"].items() if a["tool"] == tool and t.home(a) == real(ev["home"])), None)
 
 
+def _asked(sup) -> dict | None:
+    """Take the hop the user asked for through the MCP server. A new prompt before the answer ended drops it."""
+    if not sup or not (sup[0] / "asked.json").exists():
+        return None
+    a = read_json(sup[0] / "asked.json", {}) or {}
+    (sup[0] / "asked.json").unlink()
+    return a if a.get("launch") == sup[1]["launch"] else None
+
+
 def handle(tool: str, payload: dict) -> dict | None:
     cfg, t = load(), REGISTRY[tool]
     ev = t.event(payload)
     if not ev["type"] or not ev["sid"] or ev["unattended"]:
         return None
+    if ev["type"] == "stop" and not (_run_dir() and (_run_dir() / "asked.json").exists()):
+        return None  # Runs after every answer, so leave early.
     info = t.read(ev["transcript"])
     if info["unattended"]:
         return None
@@ -90,6 +101,12 @@ def handle(tool: str, payload: dict) -> dict | None:
     if not acc:
         return None
     cwd = ev["cwd"] or os.getcwd()
+    asked = _asked(sup) if ev["type"] in ("stop", "prompt") else None
+    if ev["type"] == "stop":
+        if asked:
+            write_json(sup[0] / "request.json", {"option": asked["option"], "reason": L("You asked to hop."), "prompt": asked["prompt"], "hit": False, "asked": True,
+                                                 "model": ev["model"] or info["model"], "sid": ev["sid"], "cwd": cwd, "transcript": ev["transcript"]})
+        return None
     path = session_file(tool, ev["sid"])
     st = read_json(path, {}) or {}
     size = os.path.getsize(ev["transcript"]) if ev["transcript"] and os.path.exists(ev["transcript"]) else 0

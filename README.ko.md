@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" width="96" alt="limithop logo"></p>
+
 # limithop
 
 **코딩 에이전트 사용량이 91%일 때, 막히기 전에 다음 요청을 다른 모델이나 Codex, Antigravity 로 옮겨 줍니다.**

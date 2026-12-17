@@ -76,7 +76,7 @@ This registers a local MCP server with Claude Code, Codex and agy, once per prof
 | "What was I doing here in Claude?" | `sessions` |
 | "Pick up that session" | `handoff` |
 
-A hop starts when the current answer ends, with the same countdown. The agent can only choose stops you allowed and cannot change settings. `hop` needs a session started through limithop; the other three work anywhere.
+A hop starts when the current answer ends, with the same countdown. The agent can only choose stops you allowed and cannot change settings. `hop` needs a session started through limithop; the other three work anywhere. Your tool may ask you to allow the call first, as it does for any MCP tool.
 
 For any other MCP client, use the command `limithop` with the argument `mcp`. `limithop mcp remove` undoes the registration.
 
@@ -153,7 +153,7 @@ A Claude account with its own `dir` shares instructions, settings and chat histo
 
 ## Status
 
-Version 0.1. The automated tests cover hopping, cancelling and returning with stand-in tools. Hops from Claude Code to another model and to Codex were also tried with the real tools, using made-up usage numbers. Asking for another model in the chat was tried with the real Claude Code. Asking inside Codex or agy was not. Codex to agy was tried up to agy's folder trust prompt. A hop at a limit that was really reached, and the tray on a Windows desktop, still need reports. [Tell us how it went](https://github.com/synkle/limithop/issues).
+Version 0.1. The automated tests cover hopping, cancelling and returning with stand-in tools. Hops from Claude Code to another model and to Codex were also tried with the real tools, using made-up usage numbers. Asking in the chat was tried with the real tools in two ways: Claude Code to another model, and Codex to Claude Code. Asking inside agy was not. Codex to agy was tried up to agy's folder trust prompt. A hop at a limit that was really reached, and the tray on a Windows desktop, still need reports. [Tell us how it went](https://github.com/synkle/limithop/issues).
 
 To convert or hand over a session yourself, look at [baton](https://github.com/kaseban/baton), [Continuo](https://github.com/yoavf/continuo) and [handoff](https://github.com/TStansel/handoff).
 
@@ -163,6 +163,6 @@ To convert or hand over a session yourself, look at [baton](https://github.com/k
 python3 -m unittest discover -s tests
 ```
 
-No packages or accounts needed. Tool differences live in `tools.py`, the choice of the next stop in `core.py` (`auto_next`) and the session swap in `run.py` and the MCP tools in `mcp.py`. Good first contributions: another agent in `tools.py`, a language next to `ko.py`, or [native Windows hopping](docs/windows.md#porting-hopping-to-native-windows).
+No packages or accounts needed. Tool differences live in `tools.py`, the choice of the next stop in `core.py` (`auto_next`), the session swap in `run.py` and the MCP tools in `mcp.py`. Good first contributions: another agent in `tools.py`, a language next to `ko.py`, or [native Windows hopping](docs/windows.md#porting-hopping-to-native-windows).
 
 MIT licensed. Not affiliated with Anthropic, OpenAI or Google.

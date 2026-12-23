@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- macOS menu bar: open a new session of an account in iTerm2, Terminal, Herdr or your own app, in one of its recent folders (`limithop open`, settings `launcher` and `launchers`).
 - `limithop next`: the handoff memo is saved under the context you pick in the menu, not under `unknown`.
 - `limithop next`: the new session is no longer told the work was interrupted. It continues what is left, or reports where things stand.
 

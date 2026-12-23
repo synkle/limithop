@@ -20,7 +20,7 @@ RUNS = STATE_DIR / "runs"
 TOOLS = ("claude", "codex", "agy")
 MENUBAR = ("numbers", "logo", "both")
 DEFAULTS = {"menubar": "numbers", "warn": 80, "switch": 90, "auto_switch": True, "countdown": 10,
-            "fallback_model": {"claude": "opus"}, "handoff_dir": str(STATE_DIR / "handoff/{context}"), "contexts": {}}
+            "fallback_model": {"claude": "opus"}, "launcher": "", "launchers": {}, "handoff_dir": str(STATE_DIR / "handoff/{context}"), "contexts": {}}
 
 
 class ConfigError(Exception):
@@ -67,6 +67,11 @@ def validate(raw: dict) -> dict:
             raise ConfigError(L("Account names may only use letters, digits, - and _, and cannot be 'model': %s") % name)
         if a.get("tool") not in TOOLS:
             raise ConfigError(L("%s: tool must be one of %s.") % (name, ", ".join(TOOLS)))
+    own = cfg["launchers"]
+    if not isinstance(own, dict) or not all(n.replace("-", "").replace("_", "").isalnum() and isinstance(v, str) and v for n, v in own.items()):
+        raise ConfigError(L("launchers maps a name (letters, digits, - and _) to a command."))
+    if cfg["launcher"] not in ("", "iterm", "herdr", "terminal", *own):
+        raise ConfigError(L("Unknown launcher: %s") % cfg["launcher"])
     if not 0 < cfg["warn"] <= cfg["switch"] <= 100:
         raise ConfigError(L("Thresholds must satisfy 0 < warn <= switch <= 100."))
     for name, c in cfg["contexts"].items():

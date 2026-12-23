@@ -78,6 +78,7 @@ Claude Code, Codex, agy 에 로컬 MCP 서버를 등록합니다. 새로 연 세
 | `limithop status` | 계정별 사용률 (`--json` 가능) |
 | `limithop next` | 이 폴더의 세션을 골라 다른 모델·도구·계정으로 이어가기 |
 | `limithop run <계정> [-- 인자]` | 계정으로 도구 실행. 셸 명령이 부르는 것과 같습니다. |
+| `limithop open <계정> [--cwd <폴더>] [--with <앱>]` | 터미널 앱에 새 세션 열기 |
 | `limithop mcp install` / `mcp remove` | MCP 서버 등록·해제 |
 | `limithop doctor` | 설치·로그인·훅 점검 |
 | `limithop config show` / `config set <항목> <값>` | 설정 보기·바꾸기 |
@@ -93,6 +94,8 @@ Claude Code, Codex, agy 에 로컬 MCP 서버를 등록합니다. 새로 연 세
 
 - **윈도우:** `windows/install-tray.ps1`. 자세한 내용은 [윈도우 안내](docs/windows.ko.md)에 있습니다.
 
+맥에서는 계정마다 **새 세션 열기**에 최근 폴더가 나오고, 누르면 그 폴더에서 그 계정의 세션이 iTerm2·Herdr·Terminal 에 열립니다. 앱은 **여는 앱**에서 고릅니다. 다른 터미널은 `launchers` 에 `{cmd}`·`{cwd}`·`{account}` 를 넣은 명령으로 추가합니다. 예: `"wezterm": "wezterm start -- /bin/zsh -lic {cmd}"` (자리표시자는 따옴표로 감싸지 않습니다).
+
 ## 설정 `~/.config/limithop/config.json`
 
 예시는 `config.example.json` 에 있습니다. 자주 바꾸는 값은 명령으로도 바꿉니다.
@@ -106,6 +109,8 @@ Claude Code, Codex, agy 에 로컬 MCP 서버를 등록합니다. 새로 연 세
 - `contexts`: 폴더별 용도. `accounts` 는 그 용도에 쓰는 계정, `auto` 는 자동으로 넘어갈 순서입니다. `"model"` 은 같은 계정의 대체 모델입니다.
 - 어느 용도에도 없는 폴더에서는 다른 도구로 자동으로 넘기지 않습니다.
 - `menubar`: 맥 상단바에 보일 것. `numbers`(기본), `logo`, `both`.
+- `launcher`: 새 세션을 여는 앱. `iterm`·`herdr`·`terminal` 또는 `launchers` 의 이름. 비우면 설치된 것 중 이 순서로 고릅니다.
+- `launchers`: 직접 정의한 앱. `{"이름": "{cmd} 를 넣은 명령"}`.
 - `lang`: `ko` 또는 `en`.
 - `auto_switch: false` 면 경고와 메모만 남깁니다.
 

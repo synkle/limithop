@@ -18,11 +18,20 @@ from .base import HOME, SESSIONS, STATE_DIR, ConfigError, read_json, real, write
 
 EXTRA_PATH = [str(HOME / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
 CLAUDE_LINE = re.compile(r"^Current (.+?): (\d+)% used(?:.*?resets (.+?))?(?: \([^)]*\))?$")
+CWD = re.compile(r'"cwd":\s*("(?:[^"\\]|\\.)*")')
 LIMIT = re.compile(r"hit your .*limit|usage limit|out of usage credits|limit reached|quota (?:reached|exhausted)|RESOURCE_EXHAUSTED", re.I)
 
 
 def binary(name: str) -> str | None:
     return shutil.which(name, path=os.pathsep.join([os.environ.get("PATH", "")] + EXTRA_PATH))
+
+
+def _scan(path: str) -> list:
+    try:
+        with os.scandir(path) as entries:
+            return list(entries)
+    except OSError:
+        return []
 
 
 def stamp(ts) -> str:
@@ -115,6 +124,14 @@ class Tool:
     def ready(self, acc: dict) -> str:
         """Empty if it can take over, otherwise the reason. Checked before the session is ended."""
         return "" if binary(self.name) else L("%s is not installed.") % self.name
+
+    def store(self, acc: dict) -> str:
+        """Where the session records are. Accounts with the same store cannot be told apart by them."""
+        return self.home(acc)
+
+    def folders(self, acc: dict):
+        """(time, folder) of recent sessions a person started, newest first."""
+        return iter(())
 
     def supervised_args(self) -> list[str]:
         return []
@@ -267,6 +284,25 @@ class Claude(Tool):
         folder = Path(self.home(acc)) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd))
         return [(p.stem, str(p.resolve())) for p in folder.glob("*.jsonl")]
 
+    def store(self, acc):
+        return real(os.path.join(self.home(acc), "projects"))
+
+    def folders(self, acc):
+        newest = []
+        for d in _scan(self.store(acc)):
+            files = [(f.stat().st_mtime, f.path) for f in _scan(d.path) if f.name.endswith(".jsonl") and f.is_file()]
+            if files:
+                newest.append(max(files))
+        for at, path in sorted(newest, reverse=True):
+            try:  # The folder name cannot be turned back into a path, so read it from the start of the transcript.
+                with open(path, "rb") as f:
+                    head = f.read(262_144).decode("utf-8", "replace")
+            except OSError:
+                continue
+            m = CWD.search(head)
+            if m and '"entrypoint":"sdk' not in head:
+                yield at, json.loads(m.group(1))
+
     def message(self, text):
         return {"systemMessage": text}
 
@@ -395,6 +431,21 @@ class Codex(Tool):
                     out.append((m["id"], p))
         return out
 
+    def store(self, acc):
+        return real(os.path.join(self.home(acc), "sessions"))
+
+    def folders(self, acc):
+        found = []
+        for p in glob.glob(glob.escape(self.store(acc)) + "/*/*/*/rollout-*.jsonl"):
+            try:
+                found.append((os.path.getmtime(p), p))
+            except OSError:
+                pass
+        for at, p in sorted(found, reverse=True):
+            m = self._meta(p)
+            if m.get("cwd") and isinstance(m.get("source"), str) and m["source"] != "exec":
+                yield at, m["cwd"]
+
     def message(self, text):
         return {"systemMessage": text}
 
@@ -468,6 +519,14 @@ class Agy(Tool):
             if s.get("cwd") and real(s["cwd"]) == real(cwd):
                 out.append((s["sid"], os.path.expanduser(s["transcript"])))
         return out
+
+    def folders(self, acc):
+        found = []
+        for p in SESSIONS.glob("agy-*.json"):
+            cwd = (read_json(p, {}) or {}).get("cwd")
+            if cwd:
+                found.append((p.stat().st_mtime, cwd))
+        yield from sorted(found, reverse=True)
 
     def message(self, text):
         return None  # There is no warning area only the user sees, so a system notification is used instead.

@@ -303,4 +303,26 @@ MESSAGES = {
         "로고",
     "Logo and numbers":
         "로고와 숫자",
+    "Open a new session":
+        "새 세션 열기",
+    "Home folder":
+        "홈 폴더",
+    "Open sessions in":
+        "여는 앱",
+    "open a new session of an account in a terminal app":
+        "계정의 새 세션을 터미널 앱에 열기",
+    "folder to start in (default: this one)":
+        "시작할 폴더 (기본: 현재 폴더)",
+    "iterm, herdr, terminal or one of your launchers":
+        "iterm, herdr, terminal 또는 직접 정의한 런처",
+    "No such folder: %s":
+        "없는 폴더입니다: %s",
+    "Cannot open with %s (available: %s)":
+        "%s 로 열 수 없습니다 (사용 가능: %s)",
+    "Could not open with %s: %s":
+        "%s 로 열지 못했습니다: %s",
+    "launchers maps a name (letters, digits, - and _) to a command.":
+        "launchers 는 이름(글자·숫자·-·_)과 명령의 짝이어야 합니다.",
+    "Unknown launcher: %s":
+        "알 수 없는 런처입니다: %s",
 }

@@ -23,5 +23,7 @@
   "switch": 90,
   "auto_switch": true,
   "countdown": 10,
-  "fallback_model": {"claude": "opus"}
+  "fallback_model": {"claude": "opus"},
+  "launcher": "",
+  "launchers": {}
 }

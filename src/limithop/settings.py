@@ -24,7 +24,7 @@ def choices(cfg: dict, context: str) -> list[str]:
 
 
 def apply(raw: dict, key: str, value: str) -> dict:
-    """auto_switch on|off, warn 80, switch 90, countdown 10, menubar numbers|logo|both, auto.<context>.<account|model> on|off"""
+    """auto_switch on|off, warn 80, switch 90, countdown 10, menubar numbers|logo|both, launcher <name>, auto.<context>.<account|model> on|off"""
     raw = copy.deepcopy(raw)
     if key == "auto_switch":
         raw[key] = _bool(value)
@@ -42,6 +42,8 @@ def apply(raw: dict, key: str, value: str) -> dict:
         if value not in MENUBAR:
             raise ConfigError(L("menubar must be one of %s.") % ", ".join(MENUBAR))
         raw[key] = value
+    elif key == "launcher":
+        raw[key] = value  # validate() below rejects unknown names.
     elif key.startswith("auto."):
         context, _, item = key[5:].rpartition(".")
         cfg = validate(copy.deepcopy(raw))
@@ -66,7 +68,7 @@ def change(key: str, value: str) -> None:
 
 
 def view(cfg: dict) -> dict:
-    return {"path": str(CONFIG), "lang": language(), "auto_switch": cfg["auto_switch"], "warn": cfg["warn"], "switch": cfg["switch"], "countdown": cfg["countdown"],
+    return {"path": str(CONFIG), "lang": language(), "auto_switch": cfg["auto_switch"], "warn": cfg["warn"], "switch": cfg["switch"], "countdown": cfg["countdown"], "launcher": cfg["launcher"],
             "contexts": [{"name": n, "label": c["label"], "auto": c["auto"],
                           "choices": [{"id": x, "label": choice_label(cfg, x)} for x in choices(cfg, n)]} for n, c in cfg["contexts"].items()]}
 

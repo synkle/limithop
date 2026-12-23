@@ -4,7 +4,9 @@ import io
 import json
 import os
 import pty
+import re
 import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,7 +24,7 @@ for k in list(os.environ):
         del os.environ[k]
 (TMP / "home").mkdir()
 sys.path.insert(0, str(ROOT / "src"))
-from limithop import base, cli, core, hook, install, mcp, settings  # noqa: E402
+from limithop import base, cli, core, hook, install, launch, mcp, settings  # noqa: E402
 from limithop.tools import REGISTRY  # noqa: E402
 
 WORK = TMP / "work"
@@ -584,6 +586,124 @@ class EndToEnd(Base):
             self.assertEqual(log[-1][1:], self.BACK, out)
             self.assertIn("Returning to the original session", out)
             self.assertEqual(code, 0)
+
+
+class Open(Base):
+    FOLDER = str(WORK / 'my 프로젝트 "x" it\'s')
+
+    def setUp(self):
+        super().setUp()
+        self.patch(launch, "executable", lambda: Path("/opt/my apps/limithop"))
+        self.patch(launch, "binary", lambda n: "/x/" + n)
+        self.patch(launch, "APP_DIRS", (str(TMP / "apps"),))
+        self.patch(launch, "THROWAWAY", (str(TMP / "scratch"),))  # the test folders themselves are temporary
+        self.patch(sys, "platform", "darwin")
+        shutil.rmtree(TMP / "apps", ignore_errors=True)
+        self.calls = []
+
+        def run(argv, **kw):  # Never open a real window.
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        self.patch(subprocess, "run", run)
+
+    def install_app(self, *names):
+        for n in names:
+            (TMP / "apps" / n).mkdir(parents=True)
+
+    def shell_words(self, cmd):
+        self.assertEqual(shlex.split(cmd), ["cd", self.FOLDER, "&&", "/opt/my apps/limithop", "run", "a"])
+
+    def test_applescript_launchers_quote_the_path(self):
+        for name, verb in (("iterm", "write text "), ("terminal", "do script ")):
+            argv = launch.commands(self.cfg, name, "a", self.FOLDER)[0]
+            self.assertEqual(argv[0], "osascript")
+            line = next(x for x in argv if verb in x).split(verb, 1)[1]
+            self.assertTrue(line.startswith('"') and line.endswith('"'), line)
+            self.assertNotIn('"', re.sub(r"\\.", "", line[1:-1]))  # no quote ends the string early
+            self.shell_words(re.sub(r"\\(.)", r"\1", line[1:-1]))
+
+    def test_herdr(self):
+        self.patch(os, "environ", dict(os.environ, SHELL="/bin/zsh"))
+        run, front = launch.commands(self.cfg, "herdr", "a", self.FOLDER)
+        self.assertEqual(run[:-1], ["/x/hc", "run", "--cwd", self.FOLDER, "--bg", "--no-parent", "--", "/bin/zsh", "-lic"])
+        self.shell_words(run[-1])
+        self.assertEqual(front, ["open", "-a", "Herdr"])
+
+    def test_own_template(self):
+        cfg = dict(self.cfg, launchers={"mine": "term --dir {cwd} --title {account} -e sh -c {cmd} {other}"})
+        words = shlex.split(launch.commands(cfg, "mine", "a", self.FOLDER)[0])
+        self.assertEqual(words[:5] + words[-1:], ["term", "--dir", self.FOLDER, "--title", "a", "{other}"])
+        self.shell_words(words[-2])
+
+    def test_automatic_choice(self):
+        self.patch(launch, "binary", lambda n: None)
+        self.assertIsNone(launch.default(self.cfg))
+        self.install_app("Terminal.app")
+        self.assertEqual(launch.default(self.cfg), "terminal")
+        self.patch(launch, "binary", lambda n: "/x/" + n)
+        self.assertEqual(launch.default(self.cfg), "herdr")
+        self.install_app("iTerm.app")
+        self.assertEqual(launch.default(self.cfg), "iterm")
+        self.assertEqual(launch.default(dict(self.cfg, launcher="terminal")), "terminal")
+
+    def test_open_runs_the_launcher(self):
+        os.makedirs(self.FOLDER)
+        self.install_app("iTerm.app")
+        self.assertEqual(cli.main(["open", "a", "--cwd", self.FOLDER]), 0)
+        self.assertEqual([c[0] for c in self.calls], ["osascript"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["open", "a", "--with", "nope"]), 2)
+            self.assertEqual(cli.main(["open", "a", "--cwd", self.FOLDER + "/gone"]), 2)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_launcher_setting(self):
+        settings.change("launcher", "herdr")
+        self.assertEqual(base.load()["launcher"], "herdr")
+        self.assertRaises(base.ConfigError, settings.change, "launcher", "nope")
+
+    def state(self, sid, account, cwd):
+        os.makedirs(cwd, exist_ok=True)
+        base.write_json(core.session_file("claude", sid), {"account": account, "cwd": str(cwd)})
+
+    def test_menu(self):
+        self.state("s1", "a", WORK / "한글 폴더")
+        self.state("s2", "a", WORK / "gone")
+        (WORK / "gone").rmdir()
+        self.state("s3", "a", TMP / "scratch/x")
+        put_usage(a=10, b=10, codex=10, agy=10)
+
+        def menu():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.main(["menubar"])
+            return out.getvalue()
+        out = menu()
+        self.assertIn('param1="open" param2="a" param3="--cwd" param4="%s" terminal=false' % (WORK / "한글 폴더"), out)
+        self.assertNotIn(str(WORK / "gone"), out)
+        self.assertNotIn(str(TMP / "scratch"), out)
+        self.assertIn("--Home folder | ", out)
+        self.assertRegex(out, r'--Herdr \| .*param3="launcher" param4="herdr".*checked=true')
+        self.patch(launch, "binary", lambda n: None)
+        self.assertNotIn("Open ", menu().replace("Open config file", ""))
+        self.patch(launch, "binary", lambda n: "/x/" + n)
+        self.patch(sys, "platform", "linux")
+        self.assertNotIn('param1="open"', menu())
+
+    def test_shared_records_keep_contexts_apart(self):
+        cfg = dict(self.cfg, contexts=dict(self.cfg["contexts"], p={"label": "P", "paths": [str(TMP / "private")], "accounts": ["b"], "auto": []}))
+        for d in (WORK / "one", TMP / "private"):
+            d.mkdir(exist_ok=True)
+        self.patch(REGISTRY["claude"], "store", lambda acc: "shared")
+        self.patch(REGISTRY["claude"], "folders", lambda acc: iter([(2, str(TMP / "private")), (1, str(WORK / "one"))]))
+        got = launch.recent(cfg)
+        self.assertEqual(got["a"], [str(WORK / "one")])
+        self.assertEqual(got["b"], [str(TMP / "private"), str(WORK / "one")])
+
+    def test_folders_from_tool_records(self):
+        tr = TMP / "home/.claude-r/projects/-x/s.jsonl"
+        tr.parent.mkdir(parents=True, exist_ok=True)
+        tr.write_text(json.dumps({"type": "user", "cwd": self.FOLDER}, ensure_ascii=False))
+        self.assertEqual([f for _, f in REGISTRY["claude"].folders({"dir": str(TMP / "home/.claude-r")})], [self.FOLDER])
 
 
 def tearDownModule():

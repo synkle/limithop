@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import json
 import os
 import shutil
@@ -10,9 +11,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, core, install, settings
+from . import __version__, core, install, launch, settings
 from .i18n import L, language
-from .base import CACHE, CONFIG, MENUBAR, RUNS, TOOLS, ConfigError, context_of, load, read_json, validate, write_json
+from .base import CACHE, CONFIG, MENUBAR, RUNS, TOOLS, ConfigError, context_of, load, notify, read_json, validate, write_json
 from .tools import REGISTRY, binary, tool_of
 
 
@@ -144,6 +145,9 @@ def cmd_menubar(a) -> int:
         png = (Path(__file__).parent / "icon.png").read_bytes()
         icon = " templateImage=%s width=18 height=18" % base64.b64encode(png).decode()
     print(("" if show == "logo" else " ".join(title)) + " | ansi=true font=Menlo size=11%s\n---" % icon)
+    exe = install.executable()
+    apps = launch.available(cfg) if sys.platform == "darwin" else []
+    folders = launch.recent(cfg) if apps else {}
     for n, x in cfg["accounts"].items():
         e = cache.get(n) or {}
         print("%s   %s | size=13 refresh=true" % (n, x.get("email", x["tool"]).split("@")[0]))
@@ -154,19 +158,24 @@ def cmd_menubar(a) -> int:
                 r["name"], "█" * k, "░" * (20 - k), p, "~ " + r["resets"] if r["resets"] else "", col))
         if e.get("failed") or not e.get("rows"):
             print(L("Lookup failed: check login | size=12 color=#ff9f0a refresh=true"))
+        if apps:
+            print(L("Open a new session"))
+            for text, folder in [(launch.short(f), f) for f in folders[n]] + [(L("Home folder"), str(Path.home()))]:
+                _item(exe, 1, text, "open", n, "--cwd", folder, extra="terminal=false")
         print("---")
     print(L("Updated %s · Refresh now | refresh=true") % time.strftime("%H:%M"))
-    _menubar_settings(cfg)
+    _menubar_settings(cfg, exe, apps)
     return 0
 
 
-def _menubar_settings(cfg) -> None:
-    exe = install.executable()
+def _item(exe, depth, text, *args, checked=False, extra="terminal=false refresh=true") -> None:
+    text = text.replace("|", "/")
+    params = " ".join('param%d="%s"' % (i, x) for i, x in enumerate(args, 1))
+    print("%s%s | bash=\"%s\" %s %s%s" % ("--" * depth, text, exe, params, extra, " checked=true" if checked else ""))
 
-    def item(depth, text, *args, checked=False, extra="terminal=false refresh=true"):
-        text = text.replace("|", "/")
-        params = " ".join('param%d="%s"' % (i, x) for i, x in enumerate(args, 1))
-        print("%s%s | bash=\"%s\" %s %s%s" % ("--" * depth, text, exe, params, extra, " checked=true" if checked else ""))
+
+def _menubar_settings(cfg, exe, apps) -> None:
+    item = functools.partial(_item, exe)
 
     def toggle(depth, text, key, on):
         item(depth, text, "config", "set", key, "off" if on else "on", checked=on)
@@ -179,6 +188,11 @@ def _menubar_settings(cfg) -> None:
     print(L("Menu bar shows"))
     for v, text in zip(MENUBAR, (L("Numbers"), L("Logo"), L("Logo and numbers"))):
         item(1, text, "config", "set", "menubar", v, checked=v == cfg["menubar"])
+    if apps:
+        print(L("Open sessions in"))
+        for v in apps:
+            item(1, {"iterm": "iTerm2", "herdr": "Herdr", "terminal": "Terminal"}.get(v, v), "config", "set", "launcher", v,
+                 checked=v == launch.default(cfg))
     for c in settings.view(cfg)["contexts"]:
         print(L("%s: where to hop automatically") % c["label"].replace("|", "/"))
         for x in c["choices"]:
@@ -206,6 +220,17 @@ def cmd_run(a) -> int:
     if a.account not in cfg["accounts"]:
         raise ConfigError(L("Unknown account: %s (available: %s)") % (a.account, ", ".join(cfg["accounts"])))
     return run(cfg, a.account, a.args)
+
+
+def cmd_open(a) -> int:
+    if os.name == "nt":
+        raise ConfigError(L("Automatic switching does not work on Windows yet. Run it inside WSL."))
+    try:
+        launch.open_session(load(), a.account, a.cwd or os.getcwd(), a.launcher)
+    except ConfigError as e:  # The menu bar shows no output, so say it where the user sees it.
+        notify("limithop", str(e))
+        raise
+    return 0
 
 
 def cmd_next(a) -> int:
@@ -321,6 +346,10 @@ def main(argv=None) -> int:
     s = cmd("run", cmd_run, L("run a tool with an account (with automatic switching)"))
     s.add_argument("account")
     s.add_argument("args", nargs=argparse.REMAINDER)
+    s = cmd("open", cmd_open, L("open a new session of an account in a terminal app"))
+    s.add_argument("account")
+    s.add_argument("--cwd", help=L("folder to start in (default: this one)"))
+    s.add_argument("--with", dest="launcher", help=L("iterm, herdr, terminal or one of your launchers"))
     cmd("next", cmd_next, L("pick a session of this folder and continue it with another model, tool or account"))
     s = cmd("status", cmd_status, L("usage per account"))
     s.add_argument("--json", action="store_true")

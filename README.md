@@ -108,6 +108,7 @@ limithop **never switches between accounts of the same service automatically**, 
 | `limithop status` | Usage of every account (`--json` for scripts) |
 | `limithop next` | Pick a session of this folder and continue it elsewhere |
 | `limithop run <account> [-- args]` | What the shell commands call |
+| `limithop open <account>` | Open a new session in a terminal app |
 | `limithop mcp install`, `mcp remove` | Register the MCP server with your tools, or undo it |
 | `limithop config show`, `config set <key> <value>` | Read and change settings |
 | `limithop doctor` | Check installation, logins and hooks |
@@ -125,6 +126,8 @@ Both show every account and let you change thresholds and allowed stops.
 
 - **Windows:** see [the Windows guide](docs/windows.md).
 
+On macOS each account also has **Open a new session**, with its recent folders. It opens in iTerm2, Herdr or Terminal (pick one under **Open sessions in**), and `limithop open <account> [--cwd <folder>] [--with <app>]` does the same from a shell. To use another terminal, add it to `launchers` as a command with `{cmd}`, `{cwd}` or `{account}`, for example `"wezterm": "wezterm start -- /bin/zsh -lic {cmd}"`; do not put quotes around the placeholders.
+
 ## Configuration
 
 `~/.config/limithop/config.json`. See [config.example.json](config.example.json).
@@ -136,6 +139,8 @@ Both show every account and let you change thresholds and allowed stops.
 | `warn`, `switch`, `countdown` | 80, 90 and 10 by default |
 | `auto_switch` | `false` keeps the warnings and memos only |
 | `menubar` | What the macOS menu bar shows: `numbers` (default), `logo` or `both` |
+| `launcher` | App that opens new sessions: `iterm`, `herdr`, `terminal` or a name in `launchers`. Empty picks the first installed one in that order |
+| `launchers` | Your own apps, `{"name": "command with {cmd}"}` |
 | `lang` | `en` or `ko` |
 
 A Claude account with its own `dir` shares instructions, settings and chat history with `~/.claude`, and only the login is separate. Set `"share": false` to keep everything apart.

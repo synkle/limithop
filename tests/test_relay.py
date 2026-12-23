@@ -243,6 +243,33 @@ class Hook(Base):
         self.assertIn("halfway done", p.read_text())
         self.assertEqual(p.stat().st_mode & 0o777, 0o600)
 
+    def next_prompt(self):
+        """Run `limithop next` in a folder outside every context, choosing 1 at each menu."""
+        other = TMP / "other"
+        other.mkdir(exist_ok=True)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(other)
+        session = {"tool": "claude", "sid": "s1", "transcript": transcript(), "last": "x", "model": None,
+                   "at": time.time(), "account": "a", "blocked": False}
+        option = {"kind": "tool", "account": "codex", "model": None, "label": "codex", "used": 0}
+        self.patch(core, "sessions_for", lambda *a: [session])
+        self.patch(core, "manual_options", lambda *a: [option])
+        self.patch(core, "refresh", lambda *a: {})
+        self.patch(cli, "_pick", lambda *a: 0)
+        with mock.patch("limithop.run.run", return_value=0) as run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["next"]), 0)
+        return run.call_args[1]["prompt"]
+
+    def test_next_saves_the_memo_under_the_chosen_context(self):
+        self.next_prompt()
+        self.assertEqual(len(list((base.STATE_DIR / "handoff/w").glob("*.md"))), 1)
+        self.assertFalse((base.STATE_DIR / "handoff/unknown").exists())
+
+    def test_next_does_not_claim_the_work_was_interrupted(self):
+        prompt = self.next_prompt()
+        self.assertNotIn("interrupted", prompt)
+        self.assertIn("If there is work left", prompt)
+
     def test_agy_contract(self):
         self.supervise("agy", "agy")
         put_usage(agy=95, codex=5)

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `limithop next`: the handoff memo is saved under the context you pick in the menu, not under `unknown`.
+- `limithop next`: the new session is no longer told the work was interrupted. It continues what is left, or reports where things stand.
+
 ## 0.1.1
 
 - Menu bar: `menubar` setting shows the logo, the numbers or both, with a menu entry to switch.

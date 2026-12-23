@@ -227,6 +227,8 @@ MESSAGES = {
         "%s 를 읽고 하던 일의 맥락을 파악해. 먼저 현재 파일 상태를 확인해.\n\n%s",
     "Continue the interrupted work.":
         "중단된 작업을 이어서 해 줘.",
+    "If there is work left, continue it. If not, just tell me where things stand.":
+        "남은 일이 있으면 이어서 해 주고, 없으면 현재 상태만 알려 줘.",
     "\r  Hopping in %2ds. Enter: now · n: cancel ":
         "\r  %2d초 뒤 전환합니다. Enter 바로 전환 · n 취소 ",
     "Run limithop next in that folder.":

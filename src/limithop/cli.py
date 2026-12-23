@@ -209,7 +209,7 @@ def cmd_run(a) -> int:
 
 
 def cmd_next(a) -> int:
-    from .run import CONTINUE, handoff_prompt, run
+    from .run import CHECK, CONTINUE, handoff_prompt, run
     cfg, cwd = load(), os.getcwd()
     ses = core.sessions_for(cfg, cwd)
     if not ses:
@@ -251,8 +251,8 @@ def cmd_next(a) -> int:
     shared = o["kind"] == "model" or any(x[0] == s["sid"] for x in t.sessions(cfg["accounts"][o["account"]], cwd))
     if o["kind"] != "tool" and shared:
         return run(cfg, o["account"], model=o["model"], resume=s["sid"], prompt=CONTINUE if s["blocked"] else None)
-    memo = core.write_handoff(cfg, t, cwd, s["sid"], s["transcript"], "next")
-    return run(cfg, o["account"], model=o["model"], prompt=handoff_prompt(memo, ""))
+    memo = core.write_handoff(cfg, t, cwd, s["sid"], s["transcript"], "next", ctx=ctx)
+    return run(cfg, o["account"], model=o["model"], prompt=handoff_prompt(memo, CHECK))
 
 
 def cmd_hook(a) -> int:

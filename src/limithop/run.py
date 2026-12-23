@@ -18,6 +18,7 @@ from .tools import tool_of
 # Leave the alternate screen, mouse, paste and extended keyboard modes and show the cursor (Codex does not on SIGTERM).
 RESET = "\033[?1049l\033[?1000l\033[?1002l\033[?1003l\033[?1004l\033[?1006l\033[?2004l\033[?2026l\033[<u\033[>4;0m\033[?25h\033[0m\r\n"
 CONTINUE = L("Continue the work that was interrupted by a usage limit. Check the current state of the files first.")
+CHECK = L("If there is work left, continue it. If not, just tell me where things stand.")
 MAX_SWITCHES = 5  # More hops than this within 10 minutes stops automatic switching.
 QUICK = 10  # If the new tool fails within this many seconds, go back to the original session.
 

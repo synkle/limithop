@@ -188,10 +188,10 @@ def _git(cwd: str, *args: str) -> str:
         return ""
 
 
-def write_handoff(cfg: dict, tool, cwd: str, sid: str, transcript: str, reason: str, home: str | None = None) -> Path:
-    """home is the folder the run started in; it decides which context the memo belongs to."""
+def write_handoff(cfg: dict, tool, cwd: str, sid: str, transcript: str, reason: str, home: str | None = None, ctx: str | None = None) -> Path:
+    """home is the folder the run started in; it decides which context the memo belongs to, unless ctx names it."""
     r = tool.read(transcript)
-    ctx = context_of(cfg, home or cwd)
+    ctx = ctx or context_of(cfg, home or cwd)
     base = cfg["handoff_dir"].replace("{context}", ctx) if ctx else str(STATE_DIR / "handoff/unknown")
     folder = Path(os.path.expanduser(base))
     folder.mkdir(parents=True, exist_ok=True)

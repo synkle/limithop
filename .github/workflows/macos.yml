@@ -1,0 +1,19 @@
+name: macos
+# GitHub's macOS runners are sometimes never assigned, which cancels the whole run.
+# Kept apart from the push tests so that does not turn them red.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+permissions:
+  contents: read
+jobs:
+  unix:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m unittest discover -s tests

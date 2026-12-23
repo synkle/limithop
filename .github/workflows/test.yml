@@ -13,10 +13,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, python: "3.9" }
           - { os: ubuntu-latest, python: "3.13" }
-          - { os: macos-latest, python: "3.13" }
     runs-on: ${{ matrix.os }}
-    # GitHub's macOS runners are sometimes never assigned; that should not turn the run red.
-    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7

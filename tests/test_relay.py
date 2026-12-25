@@ -3710,14 +3710,17 @@ class Installed(Base):
         python, script, _ = self.install()
         fresh_executable(Path(script), "#!%s\nimport sys\nfrom limithop.cli import main\nsys.exit(main())\n" % python)
         fresh_executable(TMP / "installed bin/claude", '#!/bin/sh\necho "claude $*"\n')
-        r = self.run_([script, "init", "--yes", "--shell"], env=self.env(SHELL="/bin/zsh"))
+        shell, name = shutil.which("zsh"), ".zshrc"
+        if not shell:  # init leaves a shell file alone that it cannot check.
+            shell, name = shutil.which("bash"), ".bash_profile" if sys.platform == "darwin" else ".bashrc"
+        r = self.run_([script, "init", "--yes", "--shell"], env=self.env(SHELL=shell))
         self.assertEqual(r.returncode, 0, r.stderr)
-        rc = self.HOME / ".zshrc"
+        rc = self.HOME / name
         self.assertEqual(rc.read_text(), Setup.guarded(shlex.quote(script)) + "\n")
         r = self.run_(["sh", "-c", ". %s; claude x; limithop --version" % shlex.quote(str(rc))])
         self.assertEqual(r.stdout.splitlines(), ["claude x", cli.__version__], r.stderr)
         for argv in ([script], [*self.start(python), "-m", "limithop"]):  # The second is what the menu bar runs.
-            out = self.run_([*argv, "doctor"], env=self.env(SHELL="/bin/zsh", LIMITHOP_SHELL=str(os.getpid()))).stdout
+            out = self.run_([*argv, "doctor"], env=self.env(SHELL=shell, LIMITHOP_SHELL=str(os.getpid()))).stdout
             self.assertTrue(next(l for l in out.splitlines() if "shell line" in l).startswith("ok"), out)
 
     def test_shell_commands_of_a_checkout_are_unchanged(self):

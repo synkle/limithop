@@ -20,9 +20,8 @@ Do the rest inside the WSL terminal. Install and log in to Claude Code, Codex or
     sudo apt install -y git python3 procps
     git clone https://github.com/synkle/limithop ~/limithop
     ~/limithop/install.sh
-    echo 'eval "$($HOME/.local/bin/limithop shell-init)"' >> ~/.bashrc
 
-Open a new terminal and run `limithop doctor`.
+The setup also adds one line to `~/.bashrc` after asking. Open a new terminal and run `limithop doctor`.
 
 ## 2. Tray icon
 

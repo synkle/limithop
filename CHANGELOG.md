@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+Codex and agy:
+
+- agy is started with `--no-server` where it has that flag, so that its hooks and MCP server belong to the session. Its conversations then do not stay alive in the shared server after the session ends. This is not yet confirmed with the real agy. With `--server` or `--no-server=false`, hopping is off for that run. A run that cannot hop for another reason keeps the shared server.
+- `agy server`, `agy agentview`, `codex migrate-rollouts` and `codex migrate-nfs-db` are run without supervision.
+
+Fixed:
+
+- A Codex session is no longer taken to be at its limit after that limit has reset, for example right after resuming it.
+- A temporary rate limit (per minute, retry within seconds or a few minutes, a bare "Rate limit reached", or "not your usage limit"), and agy errors about the length of an answer or a conversation, no longer block the account.
+- A used-up team budget now counts as a limit, and "Fable limit reached" blocks only that model.
+- A limit that names a window ("5-hour", "monthly") blocks the account even when the model is unknown, and a model limit blocks only that model even when the last answer came from another.
+- Unexpected values in what Codex or agy report no longer stop limit detection.
+- `"auto_switch": null` or `""` means off again, as it did in 0.1.1, instead of being refused.
+- Ending a session just before a hop is requested is no longer ignored.
+- A refused hop now says that hopping is off until the session is restarted.
+- A Codex or agy that cannot be checked at start is reported also when its `--help` fails or prints nothing.
+- `limithop doctor` no longer takes an old Codex session as proof that the current hooks are trusted.
+
+Continuing by hand:
+
+- `limithop next` says why it has nothing to offer instead of always "Nothing has room", and its menu names the company that would receive your work.
+
+Shorter setup:
+
+- `limithop init` asks one question, which of the installed tools may take over your work (also Claude Code, for sessions in Codex or agy), and if any, in which folders. Then it lists every file it will change and asks once.
+- `init` adds the shell line itself (`h` at the question keeps the hooks only; `--yes` adds it only with `--shell`), `uninstall` removes the line `init` added (a line it had replaced is turned off instead), and `doctor` reports it, also when it is not active in the terminal you are in.
+- Account names that the shell uses itself, such as `test` or `if`, get no shell command. Use `limithop run <account>`.
+- `limithop init` without `--yes` writes nothing and exits with 1 when a question gets no answer, for example without a terminal.
+- The shell file is left alone, with the reason and the line to add, when a change there might not be safe: a syntax error, an open here-document, an early `exit`, a file of another user and the like.
+- The line `init` writes stays silent after limithop is removed.
+- While there is no context, running `init` again asks about other tools again.
+
+Users of 0.1.2 need no extra step when updating beyond a new terminal and restarted sessions.
+
 ## 0.1.2
 
 Security release. How to update:

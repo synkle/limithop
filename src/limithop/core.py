@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .i18n import L
 from .base import CACHE, SESSIONS, STATE_DIR, context_of, read_json, real, write_json
+from .settings import COMPANY
 from .boot import CODE
 from .tools import REGISTRY, tool_of
 
@@ -195,15 +196,18 @@ def level(u: dict, model: str) -> tuple[int, str]:
 
 # ---------- blocked accounts ----------
 
-def mark_blocked(account: str, model: str, error: str) -> None:
-    """Block only the model the error names, otherwise the whole account."""
-    m = re.search(r"hit your (\S+) limit|keep using (\S+)", error or "")
+def mark_blocked(account: str, model: str, error: str) -> str:
+    """Block only the model the error names, otherwise the whole account. Returns that model, or "*"."""
+    m = re.search(r"hit your (\S+)(?: \d[\d.]*)? limit|keep using (\S+)|((?i:fable|opus|sonnet|haiku))(?: \d[\d.]*)? limit reached", error or "")
     word = next((g for g in m.groups() if g), "").lower() if m else ""
-    scope = word if word and word in (model or word).lower() and word not in ("session", "weekly", "usage") else "*"
+    # Other words name a window ("5-hour", "monthly") or the tool itself. A block under such a word would match no model.
+    named = word in ("fable", "opus", "sonnet", "haiku") or word in (model or "").lower()
+    scope = word if word and named and word not in ("session", "weekly", "usage", "claude") else "*"
     path = STATE_DIR / "blocked.json"
     data = {k: v for k, v in (read_json(path, {}) or {}).items() if v > time.time()}
     data["%s|%s" % (account, scope)] = time.time() + BLOCK_FOR
     write_json(path, data)
+    return scope
 
 
 def _unblock(cfg: dict, account: str, before: list, after: list) -> None:
@@ -258,6 +262,10 @@ def _account(cfg, name, cache, ceiling, kind, label):
         return {"kind": kind, "account": name, "model": _model_for(cfg, name, u), "used": u["main"], "label": label}
 
 
+def _hand_over(cfg: dict, name: str) -> str:
+    return L("Hand over to %s (sends your work to %s)") % (name, COMPANY[cfg["accounts"][name]["tool"]])
+
+
 def ident(cfg: dict, account: str, env: dict | None = None) -> list:
     """What an account name stands for, to notice that the config changed under it. env holds the home variables of the
     supervisor: a hook runs inside the tool, where they can differ, and both have to resolve the same folder."""
@@ -301,7 +309,7 @@ def stops(cfg: dict, context: str | None, account: str, model: str, used: dict, 
             opt = _same_account(cfg, account, model, cache, ceiling)
         else:
             name = None if cfg["accounts"][item]["tool"] == tool else target(cfg, context, also, used, item)
-            opt = name and _account(cfg, name, cache, ceiling, "tool", L("Hand over to %s") % name)
+            opt = name and _account(cfg, name, cache, ceiling, "tool", _hand_over(cfg, name))
         if opt:
             yield opt
 
@@ -321,13 +329,43 @@ def manual_options(cfg: dict, context: str | None, account: str | None, model: s
     cache, accs = read_json(CACHE, {}) or {}, cfg["accounts"]
     tool = accs[account]["tool"] if account else None
     out = [_same_account(cfg, account, model, cache, 98)] if account else []
-    allowed = cfg["contexts"][context]["accounts"] if context else list(accs)
-    if context:
-        allowed = list(dict.fromkeys(allowed + [x for x in cfg["contexts"][context]["auto"] if x != "model"]))
-    names = [n for n in allowed if n != account]
-    out += [_account(cfg, n, cache, 98, "tool", L("Hand over to %s") % n) for n in names if accs[n]["tool"] != tool]
+    names = _others(cfg, context, account)
+    out += [_account(cfg, n, cache, 98, "tool", _hand_over(cfg, n)) for n in names if accs[n]["tool"] != tool]
     same = [_account(cfg, n, cache, 98, "account", L("Continue with another account, %s") % n) for n in names if accs[n]["tool"] == tool]
     return [o for o in out if o] + sorted((o for o in same if o), key=lambda o: o["used"])
+
+
+def _others(cfg: dict, context: str | None, account: str | None) -> list[str]:
+    """The accounts a person may continue with from this one."""
+    allowed = cfg["contexts"][context]["accounts"] if context else list(cfg["accounts"])
+    if context:
+        allowed = list(dict.fromkeys(allowed + [x for x in cfg["contexts"][context]["auto"] if x != "model"]))
+    return [n for n in allowed if n != account]
+
+
+def why_no_options(cfg: dict, context: str | None, account: str | None, model: str = "") -> str:
+    """What to say when manual_options() is empty: no room is only claimed where it was looked up."""
+    cache, names = read_json(CACHE, {}) or {}, _others(cfg, context, account)
+    fb = account and cfg["fallback_model"].get(cfg["accounts"][account]["tool"])
+    pool = names + ([account] if fb and fb.lower() not in (model or "").lower() else [])
+
+    def known(n):
+        u = usage(n, cache)
+        return u if u and not u["failed"] and u["age"] < STALE and u["main"] is not None else None
+
+    def full(n):
+        u = known(n)
+        return is_blocked(n) or bool(u) and u["main"] >= 98
+    asked = pool or ([account] if account else [])
+    unknown = [n for n in asked if not known(n)]
+    if unknown:
+        return L("Could not look up usage for %s, so limithop cannot tell whether there is room. See limithop status.") % ", ".join(unknown)
+    if any(map(full, asked)) or (fb and account in pool and is_blocked(account, fb)):
+        return L("Nothing has room right now. See reset times with limithop status.")
+    if not pool:
+        return L("There is no other model or tool to continue with here. Install another tool, or set `fallback_model`.")
+    why = [tool_of(cfg, n).ready(cfg["accounts"][n]) for n in names]
+    return " ".join(filter(None, why)) or L("Nothing has room right now. See reset times with limithop status.")
 
 
 # ---------- session state and handoff memo ----------

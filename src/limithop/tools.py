@@ -19,7 +19,15 @@ from .base import HOME, SESSIONS, STATE_DIR, ConfigError, read_json, real, write
 EXTRA_PATH = [str(HOME / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
 CLAUDE_LINE = re.compile(r"^Current (.+?): (\d+)% used(?:.*?resets (.+?))?(?: \([^)]*\))?$")
 CWD = re.compile(r'"cwd":\s*("(?:[^"\\]|\\.)*")')
-LIMIT = re.compile(r"hit your .*limit|usage limit|out of usage credits|limit reached|quota (?:reached|exhausted)|RESOURCE_EXHAUSTED", re.I)
+LIMIT = re.compile(r"hit your .*(?:limit|budget)|usage limit|out of usage credits|limit reached|quota (?:reached|exhausted)|RESOURCE_EXHAUSTED", re.I)
+# Words of the pattern above about something else: a temporary 429, or how long one answer or conversation may get.
+NOT_USAGE = re.compile(r"not your usage limit|(?:context|tool[ -]call|turn|step|recursion|iteration)s? limit reached", re.I)
+# The length of one answer or a burst of requests, unless a usage window or a reset is named.
+ONE_OFF = re.compile(r"(?:tokens?|rate) limit reached", re.I)
+# A rate that passes in seconds or a few minutes, unless a usage window is named as well.
+SHORT = re.compile(r"per[ -]minute|retry (?:in|after) (?:\d+(?:\.\d+)? ?ms\b|\d{1,3}(?:\.\d+)? ?(?:s|sec|seconds?)\b|[1-9](?:m(?:[\d.]+s)?| ?(?:min|minutes?))\b)", re.I)
+WINDOW = re.compile(r"(?:daily|weekly|monthly|5-hour|session)(?: \w+)? limit", re.I)
+RESETS = re.compile(r"\bresets\b", re.I)
 
 
 def binary(name: str) -> str | None:
@@ -32,6 +40,14 @@ def _scan(path: str) -> list:
             return list(entries)
     except OSError:
         return []
+
+
+def says_limit(text: str) -> bool:
+    window = WINDOW.search(text)
+    if SHORT.search(text) and not window:
+        return False
+    text = NOT_USAGE.sub("", text)
+    return bool(LIMIT.search(text if window or RESETS.search(text) else ONE_OFF.sub("", text)))
 
 
 def stamp(ts) -> str:
@@ -73,6 +89,8 @@ class Tool:
     # Arguments on relaunch: without value, one value, many values, and dropped ones (session choice, model).
     flags = single = multi = drop_flags = drop_single = ()
     bypass = ()  # Arguments that skip every permission check.
+    alone = ""  # Keeps the tool out of its shared background server, where the tool has one.
+    server = ()  # Arguments that ask for that server.
 
     def home(self, acc: dict) -> str:
         """Without dir in the config, respect the environment variable the user already has."""
@@ -80,6 +98,7 @@ class Tool:
 
     def env(self, acc: dict, base: dict | None = None) -> dict:
         env = dict(os.environ if base is None else base)
+        env.pop("LIMITHOP_SHELL", None)  # It speaks of the user's shell, not of anything the tool starts.
         if self.home_env:
             env.pop(self.home_env, None)
             if self.home(acc) != real(self.default_home):
@@ -134,7 +153,31 @@ class Tool:
         return iter(())
 
     def supervised_args(self) -> list[str]:
-        return []
+        """In a shared background server, hooks run in a process unrelated to this run and could not request a switch."""
+        if not self.alone:
+            return []
+        try:  # agy prints its help on stderr.
+            r = subprocess.run([binary(self.name) or self.name, "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            text = (r.stdout or "") + (r.stderr or "")
+            why = L("exit code %d") % r.returncode if r.returncode else "" if text.strip() else L("no output")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why = e
+        if why:
+            print(L("[limithop] Could not check %s (%s). This session may not be able to hop.") % (self.name, why))
+            return []
+        return [self.alone] if re.search(re.escape(self.alone) + r"(?![\w-])", text) else []
+
+    def flag_name(self, arg: str) -> str:
+        return arg.split("=")[0]
+
+    def wants_server(self, args: list[str]) -> str:
+        """The argument that asks for the shared server: its flag, or the flag against it set to false. Empty if none."""
+        for a in args[:args.index("--")] if "--" in args else args:
+            if a.startswith("-"):
+                name, on = self.flag_name(a), a.partition("=")[2] not in ("0", "f", "F", "false", "FALSE", "False")
+                if name in self.server and on or name == self.alone and not on:
+                    return a
+        return ""
 
     def argv(self, acc: dict, args: list[str], model=None, resume=None, prompt=None) -> list[str]:
         raise NotImplementedError
@@ -244,8 +287,8 @@ class Claude(Tool):
 
     def event(self, d):
         kind = {"SessionStart": "start", "UserPromptSubmit": "prompt", "StopFailure": "limit", "Stop": "stop"}.get(d.get("hook_event_name"))
-        err = d.get("last_assistant_message") or d.get("error_details") or ""
-        if kind == "limit" and not (d.get("error") == "billing_error" or (d.get("error") == "rate_limit" and LIMIT.search(err))):
+        err = str(d.get("last_assistant_message") or d.get("error_details") or "")
+        if kind == "limit" and not (d.get("error") == "billing_error" or (d.get("error") == "rate_limit" and says_limit(err))):
             kind = None  # A temporary 429 is not a usage limit.
         tr = d.get("transcript_path") or ""
         entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
@@ -318,22 +361,14 @@ class Codex(Tool):
     name, home_env, default_home = "codex", "CODEX_HOME", "~/.codex"
     batch = ("exec", "e", "review", "login", "logout", "mcp", "plugin", "app-server", "remote-control", "app", "completion",
              "update", "doctor", "sandbox", "debug", "queue", "archive", "delete", "unarchive", "features", "help", "exec-server",
-             "agents", "--version", "-V", "--help", "-h", "--cloud", "--remote")
+             "agents", "migrate-rollouts", "migrate-nfs-db", "--version", "-V", "--help", "-h", "--cloud", "--remote")
     flags = ("--oss", "--search", "--no-alt-screen", "--strict-config", "--approve-for-me", "--no-daemon")
     single = ("-c", "--config", "--enable", "--disable", "--local-provider", "-p", "--profile", "-s", "--sandbox", "-C", "--cd", "--add-dir",
               "-a", "--ask-for-approval")
     drop_flags = ("--last", "--all")
     drop_single = ("-m", "--model", "-i", "--image")
     bypass = ("--dangerously-bypass-approvals-and-sandbox", "--yolo")
-
-    def supervised_args(self):
-        """In the shared background server, hooks run in a process unrelated to this run and could not request a switch."""
-        try:
-            h = subprocess.run([binary("codex") or "codex", "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30).stdout
-        except (OSError, subprocess.TimeoutExpired) as e:
-            print(L("[limithop] Could not check codex (%s). This Codex session may not be able to hop.") % e)
-            return []
-        return ["--no-daemon"] if "--no-daemon" in h else []
+    alone = "--no-daemon"
 
     def argv(self, acc, args, model=None, resume=None, prompt=None):
         out = [binary("codex") or "codex"] + (["resume"] if resume else []) + list(acc.get("args", []))
@@ -393,16 +428,30 @@ class Codex(Tool):
             p = d.get("payload") or {}
             if d.get("type") != "event_msg" or not isinstance(p, dict):
                 continue
-            if p.get("type") == "token_count" and p.get("rate_limits"):
+            if p.get("type") == "token_count" and isinstance(p.get("rate_limits"), dict):
                 r = p["rate_limits"]
                 if r.get("limit_id") in (None, "codex"):
-                    full = bool(r.get("rate_limit_reached_type")) or any(
-                        (r.get(k) or {}).get("used_percent", 0) >= 100 for k in ("primary", "secondary"))
+                    full = self._full(r)
             elif p.get("type") == "task_started":
                 running = True
             elif p.get("type") in ("task_complete", "turn_aborted", "error"):
                 running = False
         return full and not running
+
+    @staticmethod
+    def _full(limits):
+        """A window at 100% that has not reset since. Without one, what Codex says was reached.
+
+        With credits left, Codex may go on at 100%. limithop still hops, on purpose.
+        """
+        windows = [w for w in (limits.get("primary"), limits.get("secondary")) if isinstance(w, dict)]
+
+        def over(w):
+            return isinstance(w.get("resets_at"), (int, float)) and w["resets_at"] <= time.time()
+        full = [w for w in windows if isinstance(w.get("used_percent"), (int, float)) and w["used_percent"] >= 100]
+        if full or windows and all(map(over, windows)):
+            return not all(map(over, full or windows))
+        return bool(limits.get("rate_limit_reached_type"))
 
     def read(self, transcript):
         asks, says, model = [], [], ""
@@ -461,13 +510,18 @@ class Codex(Tool):
 class Agy(Tool):
     name, default_home = "agy", "~/.gemini/antigravity-cli"
     batch = ("-p", "--print", "--prompt", "--hub", "--remote-agent", "acp", "agent", "agents", "changelog", "conversations", "help",
-             "install", "login", "logout", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage",
-             "--help", "--version")
-    flags = ("--sandbox", "--new-project", "--disable-slash-commands")
+             "install", "login", "logout", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "server", "update", "usage",
+             "agentview", "--help", "--version")
+    flags = ("--sandbox", "--new-project", "--disable-slash-commands", "--no-server", "-no-server")
     single = ("--add-dir", "--agent", "--effort", "--mode", "--project", "--settings", "--log-file")
     drop_flags = ("-c", "--continue")
     drop_single = ("--conversation", "-r", "--resume", "--model", "-i", "--prompt-interactive")
     bypass = ("--dangerously-skip-permissions",)
+    alone, server = "--no-server", ("--server",)
+
+    def flag_name(self, arg):
+        """agy takes its flags with one dash too."""
+        return super().flag_name("-" + arg if arg.startswith("-") and not arg.startswith("--") else arg)
 
     def argv(self, acc, args, model=None, resume=None, prompt=None):
         out = [binary("agy") or "agy", *acc.get("args", [])]
@@ -493,14 +547,15 @@ class Agy(Tool):
     def event(self, d):
         name = d.get("hookEventName")
         kind = {"SessionStart": "start", "PreInvocation": "prompt", "Stop": "stop"}.get(name)
-        if name == "Stop" and d.get("terminationReason") == "ERROR" and LIMIT.search(d.get("error") or ""):
+        err = str(d.get("error") or "")
+        if name == "Stop" and d.get("terminationReason") == "ERROR" and says_limit(err):
             kind = "limit"
         ask = re.sub(r"</?USER_REQUEST>", "", d.get("lastUserInput") or "").strip()
         if kind == "prompt" and d.get("invocationNum"):
             kind = None  # Second and later model calls within one prompt.
         cwd = d.get("cwd") or (d.get("workspacePaths") or [""])[0]
         return {"type": kind, "sid": d.get("conversationId"), "cwd": cwd, "transcript": d.get("transcriptPath") or "", "source": None,
-                "prompt": ask, "attachments": False, "error": d.get("error") or "", "model": d.get("modelName") or "", "mode": "",
+                "prompt": ask, "attachments": False, "error": err, "model": d.get("modelName") or "", "mode": "",
                 "unattended": d.get("rootConversationId") not in (None, "", d.get("conversationId")), "home": self.default_home}
 
     def read(self, transcript):

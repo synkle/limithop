@@ -39,7 +39,7 @@ def read_json(path, default=None):
         return default
 
 
-def write_json(path, data, mode: int | None = 0o600) -> None:
+def write_bytes(path, data: bytes, mode: int | None = 0o600) -> None:
     """Atomic write. Follows symlinks and replaces the real file. mode=None keeps the existing permissions."""
     target = Path(os.path.realpath(path))
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -47,14 +47,18 @@ def write_json(path, data, mode: int | None = 0o600) -> None:
         mode = target.stat().st_mode & 0o777 if target.exists() else 0o600
     fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix="." + target.name)
     try:
-        # A lone surrogate (from a prompt or a path) becomes a valid JSON escape instead of an error.
-        with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as f:
-            f.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         os.chmod(tmp, mode)
         os.replace(tmp, target)
     except BaseException:
         os.unlink(tmp)
         raise
+
+
+def write_json(path, data, mode: int | None = 0o600) -> None:
+    # A lone surrogate (from a prompt or a path) becomes a valid JSON escape instead of an error.
+    write_bytes(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace"), mode)
 
 
 def _texts(x) -> bool:
@@ -92,7 +96,8 @@ def validate(raw: dict) -> dict:
     if any(type(cfg[k]) not in (int, float) for k in ("warn", "switch", "countdown")):
         raise ConfigError(L("warn, switch and countdown must be numbers."))
     cfg["countdown"] = max(cfg["countdown"], 0)  # A negative one used to mean no wait.
-    switch_on = str(cfg["auto_switch"]).lower()  # 0, 1 and the words of config set; "off" used to count as on.
+    # 0, 1 and the words of config set; "off" used to count as on. null and "" were off before values were checked.
+    switch_on = "off" if cfg["auto_switch"] in (None, "") else str(cfg["auto_switch"]).lower()
     if switch_on not in ON + OFF:
         raise ConfigError(L("auto_switch must be true or false."))
     cfg["auto_switch"] = switch_on in ON

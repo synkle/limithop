@@ -8,6 +8,9 @@ from .i18n import L, language
 from .base import CONFIG, MENUBAR, OFF, ON, SESSIONS, ConfigError, load, read_json, validate, write_json
 
 
+COMPANY = {"claude": "Anthropic", "codex": "OpenAI", "agy": "Google"}  # Who receives the work handed to a tool.
+
+
 def _bool(v: str) -> bool:
     if v.lower() not in ON + OFF:
         raise ConfigError(L("Use on or off: %s") % v)
@@ -45,6 +48,8 @@ def apply(raw: dict, key: str, value: str) -> dict:
     elif key.startswith("auto."):
         context, _, item = key[5:].rpartition(".")
         cfg = validate(copy.deepcopy(raw))
+        if not cfg["contexts"]:
+            raise ConfigError(L("There is no context yet. Run limithop init: it asks which tool may continue your work, and in which folders."))
         if context not in cfg["contexts"] or item not in choices(cfg, context):
             raise ConfigError(L("Unknown key: %s") % key)
         tool = cfg["accounts"][item]["tool"] if item != "model" else None
@@ -75,7 +80,7 @@ def choice_label(cfg: dict, item: str) -> str:
     if item == "model":
         return L("Another model on the same account")
     tool = cfg["accounts"][item]["tool"]
-    return L("%s (sends your work to %s)") % (item, {"claude": "Anthropic", "codex": "OpenAI", "agy": "Google"}[tool])
+    return L("%s (sends your work to %s)") % (item, COMPANY[tool])
 
 
 def last_account(cfg: dict) -> str | None:

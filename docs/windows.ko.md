@@ -20,9 +20,8 @@
     sudo apt install -y git python3 procps
     git clone https://github.com/synkle/limithop ~/limithop
     ~/limithop/install.sh
-    echo 'eval "$($HOME/.local/bin/limithop shell-init)"' >> ~/.bashrc
 
-새 터미널을 열고 `limithop doctor` 로 확인합니다.
+설치는 `~/.bashrc` 에 한 줄을 넣을지도 묻습니다. 새 터미널을 열고 `limithop doctor` 로 확인합니다.
 
 ## 2. 트레이 아이콘
 

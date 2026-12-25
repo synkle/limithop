@@ -19,5 +19,5 @@ if [ -e "$bin/limithop" ] && [ ! -L "$bin/limithop" ]; then
   echo "$bin/limithop already exists and is not a link. Check it, remove it and run this again." >&2; exit 1
 fi
 ln -sfn "$root/bin/limithop" "$bin/limithop"
-case ":$PATH:" in *":$bin:"*) ;; *) echo "Note: add $bin to your PATH." ;; esac
+case ":$PATH:" in *":$bin:"*) ;; *) echo "Note: $bin is not on your PATH. That is fine once setup has added its line to your shell file; otherwise add the folder yourself." ;; esac
 exec "$bin/limithop" init "$@"

@@ -152,6 +152,9 @@ def handle(tool: str, payload: dict) -> dict | None:
     since = t.model_since(ev["transcript"], st["mark"]) if "mark" in st else ""
     model = ev["model"] or since or st.get("start_model") or info["model"]
     st.update(tool=tool, sid=ev["sid"], cwd=cwd, transcript=ev["transcript"], account=acc, at=time.time())
+    if tool == "codex":  # For doctor: whether the hooks that run are the ones written now.
+        from .install import form
+        st["form"] = form()
     home = sup[1]["cwd"] if sup else cwd
     ctx = context_of(cfg, home)
     try:
@@ -183,7 +186,9 @@ def handle(tool: str, payload: dict) -> dict | None:
         return True
 
     if ev["type"] == "limit":
-        mark_blocked(acc, model, ev["error"])
+        scope = mark_blocked(acc, model, ev["error"])
+        if scope != "*" and scope not in model.lower():
+            model = scope  # The last answer came from another model. Choose the next stop for the one that is out.
         st["blocked"] = True
         saved = memo(L("limit reached"))
         _save(path, st)

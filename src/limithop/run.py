@@ -22,6 +22,7 @@ CONTINUE = L("Continue the work that was interrupted by a usage limit. Check the
 CHECK = L("If there is work left, continue it. If not, just tell me where things stand.")
 MAX_SWITCHES = 5  # More hops than this within 10 minutes stops automatic switching.
 QUICK = 10  # If the new tool fails within this many seconds, go back to the original session.
+RECENT = 30  # Seconds a signal to end still counts when a hop request comes in after it.
 
 
 def handoff_prompt(path, prompt: str) -> str:
@@ -149,8 +150,8 @@ def _watch(cfg, d, run, child) -> tuple[int, dict | None]:
                     if kept:
                         run.setdefault("unsent", []).append(r["prompt"])
                     notify(L("limithop did not hop to %s") % r["option"]["account"],
-                           L("The config changed. Type your prompt again; it is also shown when this session ends.") if kept
-                           else L("The config changed. This session stays."))
+                           L("The config changed, so hopping is off until you restart this session. Type your prompt again; it is also shown when this session ends.") if kept
+                           else L("The config changed, so hopping is off until you restart this session."))
             if time.time() - last > 3 and cfg["auto_switch"] and not run.get("declined"):
                 last = time.time()
                 r = _limit_seen(cfg, d, run)
@@ -205,17 +206,20 @@ def run(cfg: dict, account: str, args=(), model=None, resume=None, prompt=None) 
     kept = {account: tool.carry(args)}  # Per account: arguments to keep when relaunching.
     homes = {t.home_env: os.environ[t.home_env] for t in REGISTRY.values() if t.home_env in os.environ}
     state = {"pid": os.getpid(), "cwd": os.getcwd(), "used": {tool.name: account}, "launch": 0, "homes": homes}
-    if kept[account] is None:
+    server = tool.wants_server([*acc.get("args", []), *args])
+    unfollowed = L("[limithop] With %s, limithop cannot follow this session, so automatic switching is off for this run.")
+    cannot_hop = bool(server) or kept[account] is None  # From the start: then the shared server is left alone.
+    if cannot_hop:
         state["declined"] = True  # Even while switching is off: it can be turned on during the run.
         if cfg["auto_switch"]:
-            print(L("[limithop] An argument cannot be kept on relaunch, so automatic switching is off for this run."))
+            print(unfollowed % server if server else L("[limithop] An argument cannot be kept on relaunch, so automatic switching is off for this run."))
     switches: list[float] = []
     fd = sys.stdin.fileno()
     saved, child, back = termios.tcgetattr(fd), 0, None  # back: where to return if the next tool dies right away.
-    got: list = []  # Signals that asked this run to end.
+    got: list = []  # (time, signal) of each signal that asked this run to end.
 
     def forward(sig, _):
-        got.append(sig)
+        got.append((time.time(), sig))
         if not child:
             raise SystemExit(128 + sig)
         try:
@@ -230,8 +234,13 @@ def run(cfg: dict, account: str, args=(), model=None, resume=None, prompt=None) 
         given = list(acc.get("args", [])) + list(extra)
         state.update(account=account, tool=tool.name, model=model, launch=state["launch"] + 1, bypass=any(x in given for x in tool.bypass))
         state["used"][tool.name] = account
+        own = tool.wants_server(given)
+        if own and not cannot_hop:  # Hopped into an account that uses the shared server.
+            state["declined"] = True
+            _say(unfollowed % own)
         _record(d / "run.json", state)
-        more = [x for x in tool.supervised_args() if x not in given]
+        names = [tool.flag_name(x) for x in given]
+        more = [] if own or cannot_hop else [x for x in tool.supervised_args() if x not in names]
         for stale in ("request.json", "asked.json"):  # Left by a late hook of the session before.
             try:
                 (d / stale).unlink()
@@ -275,7 +284,8 @@ def run(cfg: dict, account: str, args=(), model=None, resume=None, prompt=None) 
                     continue
                 return code
             opt = req["option"]
-            got.clear()  # A signal the tool lived through earlier does not count. One from here on does.
+            # A signal the tool lived through long ago does not count. One just before the request, or from here on, does.
+            got[:] = [x for x in got if x[0] > time.time() - RECENT]
             try:
                 why = tool_of(cfg, opt["account"]).ready(cfg["accounts"][opt["account"]])
             except Exception as e:
@@ -289,7 +299,7 @@ def run(cfg: dict, account: str, args=(), model=None, resume=None, prompt=None) 
                 _say(RESET)
                 if req["prompt"]:
                     _say(L("  Your pending prompt:\n\n%s\n") % req["prompt"])
-                return 128 + got[0]
+                return 128 + got[0][1]
             try:  # The session is gone now: whatever fails from here on has to bring it back, with the prompt.
                 _restore(fd, saved)
                 _say(RESET + L("[limithop] %s\n  Next: %s (%d%% used)") % (req["reason"], opt["label"], opt["used"]))

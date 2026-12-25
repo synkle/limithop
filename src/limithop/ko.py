@@ -23,34 +23,10 @@ MESSAGES = {
         "claude, codex, agy 중 설치된 것이 없습니다.",
     "Found: %s\nYour existing logins on this computer are used as they are.\n":
         "설치된 도구: %s\n로그인은 이 컴퓨터에 되어 있는 것을 그대로 씁니다.\n",
-    "Contexts let each folder have its own accounts and its own rules for automatic switching.":
-        "작업 용도를 나누면 폴더마다 쓸 계정과 자동 전환 범위를 다르게 정할 수 있습니다.",
-    "Context name (letters, Enter to finish)":
-        "용도 이름(영문, 끝내려면 Enter)",
-    "  Folders (comma separated)":
-        "  폴더(쉼표로 구분)",
-    "  Hand work over to %s automatically? Your work is then sent to that company (y/N)":
-        "  막히면 %s 로 자동으로 넘길까요? 작업 내용이 그 회사로 전송됩니다 (y/N)",
-    "  Display name":
-        "  표시 이름",
-    "Config written: %s":
-        "설정을 만들었습니다: %s",
     "On Windows only the usage display and settings work. No hooks were added.":
         "윈도우에서는 사용량 표시와 설정만 됩니다. 훅은 추가하지 않습니다.",
-    "\nHooks will be added to these files (existing hooks stay, originals are backed up):":
-        "\n훅을 추가할 파일(기존 훅은 그대로 두고 원본은 백업합니다):",
-    "Add them? (Y/n)":
-        "추가할까요? (Y/n)",
-    "\nWhat is left\n 1. Add to ~/.zshrc or ~/.bashrc: eval \"$(PYTHONPATH= limithop shell-init)\"":
-        "\n남은 일\n 1. 셸 설정(~/.zshrc 또는 ~/.bashrc)에 추가: eval \"$(PYTHONPATH= limithop shell-init)\"",
-    " 2. Open codex and trust the limithop hooks in /hooks (Codex skips new hooks until you do)":
-        " 2. codex 를 열어 /hooks 에서 limithop 훅을 신뢰로 표시(Codex 는 승인 전까지 새 훅을 실행하지 않습니다)",
-    " Check: limithop doctor":
-        " 확인: limithop doctor",
     "Removed command link: %s":
         "명령 링크 제거: %s",
-    "Remove the limithop line from your shell config to finish. Config and records were kept: %s":
-        "셸 설정의 limithop 줄을 지우면 끝입니다. 설정과 기록은 남겨 두었습니다: %s",
     "This folder: %s":
         "이 폴더: %s",
     "no data (check login)":
@@ -89,6 +65,10 @@ MESSAGES = {
         "이 폴더의 용도 ",
     "Continue with %s":
         "%s 로 계속",
+    "Could not look up usage for %s, so limithop cannot tell whether there is room. See limithop status.":
+        "%s 의 사용량을 조회하지 못해 여유가 있는지 알 수 없습니다. limithop status 를 확인하세요.",
+    "There is no other model or tool to continue with here. Install another tool, or set `fallback_model`.":
+        "여기서 이어갈 다른 모델이나 도구가 없습니다. 다른 도구를 설치하거나 `fallback_model` 을 정하세요.",
     "Nothing has room right now. See reset times with limithop status.":
         "지금 여유 있는 선택지가 없습니다. limithop status 로 초기화 시각을 확인하세요.",
     "\nHow do you want to continue?":
@@ -131,12 +111,10 @@ MESSAGES = {
         "확인",
     "have run":
         "실행 기록 있음",
-    "never ran yet → trust limithop in codex /hooks":
-        "아직 실행된 적 없음 → codex 의 /hooks 에서 limithop 를 신뢰로 표시하세요",
+    "never ran yet → trust limithop in codex /hooks, then send a prompt there":
+        "아직 실행된 적 없음 → codex 의 /hooks 에서 limithop 을 신뢰한 뒤 거기서 요청을 한 번 보내세요",
     "Watch AI coding tool limits and hop to the next model or tool before you get stuck.":
         "AI 코딩 도구의 한도를 보고 막히기 전에 작업을 이어 줍니다.",
-    "create the config and add hooks":
-        "설정을 만들고 훅을 추가",
     "use defaults without asking":
         "묻지 않고 기본값으로",
     "run a tool with an account (with automatic switching)":
@@ -167,8 +145,8 @@ MESSAGES = {
         "%s 한도",
     "Continue on the same account (%s) with %s":
         "같은 계정(%s)에서 %s 로 계속",
-    "Hand over to %s":
-        "%s 로 인계",
+    "Hand over to %s (sends your work to %s)":
+        "%s 로 인계 (작업 내용이 %s 로 전송됨)",
     "Continue with another account, %s":
         "다른 계정 %s 로 계속",
     "[limithop] No shell command for the account limithop, the name is taken. Use: limithop run limithop":
@@ -237,6 +215,8 @@ MESSAGES = {
         "\r  %2d초 뒤 전환합니다. Enter 바로 전환 · n 취소 ",
     "Run limithop next in that folder.":
         "그 폴더에서 limithop next 를 실행하세요.",
+    "[limithop] With %s, limithop cannot follow this session, so automatic switching is off for this run.":
+        "[limithop] %s 를 쓰면 limithop 이 이 세션을 따라갈 수 없어 이번 실행에서는 자동 전환을 끕니다.",
     "[limithop] An argument cannot be kept on relaunch, so automatic switching is off for this run.":
         "[limithop] 다시 띄울 때 유지할 수 없는 인자가 있어 이번 실행에서는 자동 전환을 끕니다.",
     "[limithop] %s Returning to the original session.":
@@ -293,8 +273,6 @@ MESSAGES = {
         "MCP 서버 변경 실패 또는 없음",
     "Nothing to remove.":
         "해제할 것이 없습니다.",
-    " Optional: limithop mcp install, to ask for usage or a hop in the chat":
-        " 선택: limithop mcp install 을 실행하면 대화 중에 사용량을 묻거나 전환을 시킬 수 있습니다",
     "MCP server; install or remove registers it with your tools":
         "MCP 서버. install, remove 로 도구에 등록하거나 해제",
     "menubar must be one of %s.":
@@ -361,16 +339,140 @@ MESSAGES = {
         "%s: dir 과 email 은 문자열, args 는 문자열 목록이어야 합니다.",
     "limithop did not hop to %s":
         "limithop 이 %s 로 전환하지 않았습니다",
-    "The config changed. Type your prompt again; it is also shown when this session ends.":
-        "설정이 바뀌었습니다. 요청을 다시 입력하세요. 세션이 끝날 때도 보여 드립니다.",
-    "The config changed. This session stays.":
-        "설정이 바뀌었습니다. 이 세션을 그대로 씁니다.",
+    "The config changed, so hopping is off until you restart this session. Type your prompt again; it is also shown when this session ends.":
+        "설정이 바뀌어 이 세션을 다시 시작할 때까지 전환하지 않습니다. 요청을 다시 입력하세요. 세션이 끝날 때도 보여 드립니다.",
+    "The config changed, so hopping is off until you restart this session.":
+        "설정이 바뀌어 이 세션을 다시 시작할 때까지 전환하지 않습니다.",
     "Cannot open a folder with control characters in its name: %s":
         "이름에 제어 문자가 있는 폴더는 열 수 없습니다: %s",
     "Not listed: this repository could not be checked safely.":
         "표시 안 함: 이 저장소를 안전하게 확인할 수 없었습니다.",
     "Not listed: this repository has filters of its own.":
         "표시 안 함: 이 저장소에 자체 필터가 있습니다.",
-    "[limithop] Could not check codex (%s). This Codex session may not be able to hop.":
-        "[limithop] codex 를 확인하지 못했습니다 (%s). 이 Codex 세션은 전환이 안 될 수 있습니다.",
+    "exit code %d":
+        "종료 코드 %d",
+    "no output":
+        "출력 없음",
+    "not since they were last written → trust them again in /hooks, then send a prompt there":
+        "마지막으로 쓴 뒤 실행된 적 없음 → /hooks 에서 다시 신뢰한 뒤 거기서 요청을 한 번 보내세요",
+    "in %s":
+        "%s 에 있음",
+    "limithop cannot set up fish. To use the account names as commands, add to ~/.config/fish/config.fish:":
+        "fish 는 자동으로 설정하지 못합니다. 계정 이름을 명령으로 쓰려면 ~/.config/fish/config.fish 에 추가하세요:",
+    "\nThese files will be changed. What is in them stays, and originals are backed up.":
+        "\n다음 파일을 바꿉니다. 기존 내용은 그대로 두고 원본은 백업합니다.",
+    "To use the account names as commands, add this line to your shell file (%s):":
+        "계정 이름을 명령으로 쓰려면 셸 설정 파일(%s)에 다음 줄을 추가하세요:",
+    "%s shell line: %s":
+        "%s 셸 설정 줄: %s",
+    "In codex, type /hooks and trust the limithop hooks. Codex skips them until you do.":
+        "codex 에서 /hooks 를 입력해 limithop 훅을 신뢰하세요. 신뢰하기 전에는 Codex 가 훅을 건너뜁니다.",
+    "Change them? (Y/n, h: hooks only) ":
+        "바꿀까요? (Y/n, h: 훅만) ",
+    "not in %s → run limithop init":
+        "%s 에 없음 → limithop init 실행",
+    "Your shell file has its own limithop line, so it was left alone: %s":
+        "셸 설정에 직접 쓴 limithop 줄이 있어 그대로 두었습니다: %s",
+    "create the config, add hooks and the shell line":
+        "설정 생성, 훅과 셸 설정 줄 추가",
+    "Shell line removed: %s":
+        "셸 설정 줄 삭제: %s",
+    "Or, after asking the user: limithop init --yes --shell":
+        "또는 사용자에게 확인한 뒤: limithop init --yes --shell",
+    "Next: open a new terminal and run %s":
+        "다음: 새 터미널을 열고 %s 를 실행하세요",
+    "Change them? (Y/n) ":
+        "바꿀까요? (Y/n) ",
+    "Remove the limithop line from your shell config to finish.":
+        "마무리하려면 셸 설정에서 limithop 줄을 지우세요.",
+    "Projects":
+        "프로젝트",
+    "a hand-written one for %s, not checked":
+        "%s 용으로 직접 쓴 줄이 있음 (확인하지 않음)",
+    "with --yes: also add the line to your shell file":
+        "--yes 와 함께: 셸 설정 파일에 줄도 추가",
+    "no permission":
+        "권한 없음",
+    "%s covers everything in your home folder. Allow it for all of that? (y/N)":
+        "%s 는 홈 폴더 전체를 포함합니다. 전부 허용할까요? (y/N)",
+    "Config and records were kept: %s":
+        "설정과 기록은 남겨 두었습니다: %s",
+    "  %s  (limithop hooks)":
+        "  %s  (limithop 훅)",
+    "an old one in %s → run limithop init":
+        "%s 에 옛 줄이 있음 → limithop init 실행",
+    "Shell file updated: %s":
+        "셸 설정 파일 수정: %s",
+    "Folders that are not listed never send work to another tool on their own.":
+        "적지 않은 폴더의 작업은 다른 도구로 저절로 보내지 않습니다.",
+    "Your shell file (%s) has an older limithop line. Replace it with:":
+        "셸 설정 파일(%s)에 옛 limithop 줄이 있습니다. 다음 줄로 바꾸세요:",
+    "Next: if that line works, open a new terminal and run %s":
+        "다음: 그 줄이 동작하면 새 터미널을 열고 %s 를 실행하세요",
+    "Backups of changed files are in %s":
+        "바꾼 파일의 백업: %s",
+    "a here-document is still open there":
+        "그 위치에 닫히지 않은 here-document 가 있습니다",
+    "  %s  (limithop settings)":
+        "  %s  (limithop 설정)",
+    "line %d leaves the shell before the end (return, exit or exec)":
+        "%d번째 줄에서 셸이 끝까지 읽기 전에 빠져나갑니다 (return, exit, exec)",
+    "it has too many return, exit or exec lines to check":
+        "return, exit, exec 줄이 너무 많아 확인할 수 없습니다",
+    "  %s  (replaces the old limithop line with this one)":
+        "  %s  (옛 limithop 줄을 다음 줄로 바꿈)",
+    "In which folders? (for example ~/code, ~/work; Enter for none)":
+        "어느 폴더에서 허용할까요? (예: ~/code, ~/work, 없으면 Enter)",
+    "limithop did not change your shell file (%s): %s.":
+        "셸 설정 파일(%s)을 바꾸지 않았습니다: %s.",
+    "To do it yourself, add this line:":
+        "직접 하려면 다음 줄을 추가하세요:",
+    "  %s  (adds this line)":
+        "  %s  (다음 줄을 추가)",
+    "~/.zshenv sets ZDOTDIR, so zsh may not read this file":
+        "~/.zshenv 가 ZDOTDIR 을 정하고 있어 zsh 가 이 파일을 읽지 않을 수 있습니다",
+    "it changed meanwhile":
+        "그사이에 내용이 바뀌었습니다",
+    "No shell command for the account %s: the shell uses that name itself. Start it with: limithop run %s":
+        "%s 계정은 셸 명령을 만들지 않습니다. 셸이 이미 쓰는 이름입니다. 실행: limithop run %s",
+    "%s could not check it (%s)":
+        "%s 로 확인하지 못했습니다 (%s)",
+    "its attributes could not be kept":
+        "파일 속성을 보존할 수 없습니다",
+    "MCP server not registered (optional: limithop mcp install)":
+        "MCP 서버 미등록 (선택: limithop mcp install 을 실행하면 대화 중에 사용량을 묻거나 전환을 시킬 수 있습니다)",
+    "%s -n finds a syntax error in it":
+        "%s -n 이 문법 오류를 찾았습니다",
+    "it belongs to another user":
+        "다른 사용자의 파일입니다",
+    "it cannot be read (%s)":
+        "읽을 수 없습니다 (%s)",
+    "it ends in the middle of a line or command (a trailing backslash, &&, | or carriage return)":
+        "줄이나 명령이 끝나지 않은 채 파일이 끝납니다 (끝의 백슬래시, &&, |, CR)",
+    "There is no context yet. Run limithop init: it asks which tool may continue your work, and in which folders.":
+        "아직 컨텍스트가 없습니다. limithop init 을 실행하면 어느 도구가 어느 폴더에서 이어서 일할지 묻습니다.",
+    "  %s  (turns off an old limithop line)":
+        "  %s  (옛 limithop 줄을 끔)",
+    "%s is needed to check it and was not found":
+        "확인에 필요한 %s 를 찾지 못했습니다",
+    "Next: after adding the line above, open a new terminal and run %s":
+        "다음: 위의 줄을 추가한 뒤 새 터미널을 열고 %s 를 실행하세요",
+    "No answer, so nothing was changed. Run limithop init in a terminal, or limithop init --yes.":
+        "답이 없어 아무것도 바꾸지 않았습니다. 터미널에서 limithop init 을 실행하거나 limithop init --yes 를 쓰세요.",
+    "the result would not pass %s -n":
+        "바꾼 결과가 %s -n 검사를 통과하지 못합니다",
+    "Nothing was changed. Run limithop init again when you are ready.":
+        "아무것도 바꾸지 않았습니다. 준비되면 limithop init 을 다시 실행하세요.",
+    "Shell line turned off: %s":
+        "셸 설정 줄을 껐습니다: %s",
+    "in %s, but not active in this terminal: open a new one":
+        "%s 에 있지만 이 터미널에는 적용되지 않았습니다. 새 터미널을 여세요",
+    "[limithop] Could not check %s (%s). This session may not be able to hop.":
+        "[limithop] %s 를 확인하지 못했습니다 (%s). 이 세션은 전환이 안 될 수 있습니다.",
+    "When a limit is near, limithop can continue your work in another tool. Which may take over, in the order to try? %s.\nThe company gets your request and a summary of the session, and its tool can read the full transcript. (names, all, Enter for none)":
+        "한도가 가까워지면 하던 일을 다른 도구에서 이어서 할 수 있습니다. 어느 도구로 넘겨도 될까요? 시도할 순서대로 고르세요: %s.\n요청과 세션 요약이 그 회사로 전송되고, 그 도구가 전체 대화 기록도 읽을 수 있습니다. (이름, all, 없으면 Enter)",
+    "Not one of these names: %s. Type names from the list, all, or just Enter.":
+        "목록에 없는 이름입니다: %s. 목록의 이름이나 all 을 입력하거나 그냥 Enter 를 누르세요.",
+    "%s are accounts of one service, and limithop never switches between those by itself. Name one account per tool.":
+        "%s 는 같은 서비스의 계정입니다. limithop 은 같은 서비스의 계정끼리 스스로 바꾸지 않습니다. 도구마다 계정 하나만 적어 주세요.",
 }

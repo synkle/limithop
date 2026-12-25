@@ -7,7 +7,7 @@ Work through the steps in order. Talk to the user in their language. Stop and sh
 ## Rules
 
 - Ask before you turn on a hop to another tool. It sends the user's work to another company (Codex: OpenAI, agy: Google, Claude: Anthropic).
-- Ask before you edit `~/.zshrc` or `~/.bashrc`, and before you add the MCP server.
+- Ask before you edit a shell file such as `~/.zshrc` or `~/.bashrc` (`limithop init --shell` does that), and before you add the MCP server.
 - Never read, copy or print login files or tokens. limithop uses the logins that already exist.
 - Do not trust the Codex hooks for the user. They do that themselves in step 7.
 - Do not set up automatic switching between accounts of the same service. limithop refuses it on purpose.
@@ -36,26 +36,26 @@ git clone https://github.com/synkle/limithop ~/limithop
 ~/limithop/install.sh --yes
 ```
 
-This writes `~/.config/limithop/config.json` and adds hooks to the tools that are installed. Existing hooks stay, and the original files are copied to `~/.local/state/limithop/backup`. If `limithop` is not found, use `~/.local/bin/limithop` and tell the user to add `~/.local/bin` to their PATH.
+This writes `~/.config/limithop/config.json` and adds hooks to the tools that are installed. With `--yes` it neither turns on a hop to another tool nor touches a shell file. Existing hooks stay, and the original files are copied to `~/.local/state/limithop/backup`. If `limithop` is not found, use `~/.local/bin/limithop` and tell the user to add `~/.local/bin` to their PATH.
 
 ## 3. Ask where hops may go
 
 Right now limithop only switches to another model on the same account. Ask the user:
 
 1. Which folders hold their projects, and do they want to keep groups apart, such as work and personal?
-2. For each group, may limithop hand work over to Codex or agy? Name the company that would receive it.
+2. If more than one of the tools is installed: when a limit is near, limithop can continue the work in another tool. For each group, which may take over? Offer every installed one alike, Claude Code included: `codex` (OpenAI), `agy` (Google), `claude` (Anthropic). Say that the company gets the request and a summary of the session, and that its tool can read the full transcript. No answer means none.
 
 If they want this, add one entry per group to `contexts` in `~/.config/limithop/config.json` and leave the rest of the file as it is:
 
 ```json
 "contexts": {
   "work": {"label": "Work", "paths": ["~/work"], "accounts": ["claude"], "auto": ["model"]},
-  "personal": {"label": "Personal", "paths": ["~/code"], "accounts": ["claude", "codex"], "auto": ["model", "codex"]}
+  "personal": {"label": "Personal", "paths": ["~/code"], "accounts": ["claude", "codex"], "auto": ["model", "codex", "claude"]}
 }
 ```
 
 - `accounts` and `auto` use the names under `accounts` in the same file. `"model"` means another model on the same account.
-- `auto` is the order to try. List at most one account per tool.
+- `auto` is the order to try. List at most one account per tool. List a tool only if the user named it; one in the list is skipped while the session is already in that tool.
 
 Check it with `limithop config show`, which reports mistakes.
 
@@ -80,13 +80,15 @@ Then run `limithop init --yes` again, which adds the hooks for the new profiles.
 
 ## 5. Add the shell commands
 
-With the user's permission, add this line once to `~/.zshrc` (zsh) or `~/.bashrc` (bash):
+The account names become commands through one line in the user's shell file. Ask before you add it, then run:
 
 ```sh
-eval "$(PYTHONPATH= limithop shell-init)"
+limithop init --yes --shell
 ```
 
-Hopping only works in sessions started after this, from a new terminal, with the account names as commands (`claude`, `codex`, `agy`, `claude-work` …).
+It picks the file from `$SHELL` (`~/.zshrc`; for bash `~/.bashrc`, on macOS `~/.bash_profile` or the login file that exists), writes the line with the full path of `limithop`, keeps the rest of the file and backs it up. It never adds a second line: an older one that limithop documented or wrote is replaced, a hand-written one is left alone and reported. If it is not sure the file can be changed safely, or for another shell such as fish, it changes nothing and prints why and what to add; show that to the user. Do not edit the file yourself unless they ask.
+
+Hopping only works in sessions started after this, from a new terminal, with the account names as commands (`claude`, `codex`, `agy`, `claude-work` …). An account named like a shell word (`test`, `if`) gets no command; `limithop run <account>` starts it.
 
 ## 6. Ask about the MCP server
 
@@ -115,8 +117,9 @@ Tell the user:
 
 - what you installed, which files changed, and which stops are allowed in which folders;
 - to open a **new terminal**, because the session you are in now cannot hop;
-- if they use Codex: to open `codex`, review the limithop hooks in `/hooks` and trust them. Codex does not run them before that;
+- if they use Codex: to open `codex`, review the limithop hooks in `/hooks` and trust them. Codex does not run them before that. After a prompt there, `limithop doctor` shows that they have run;
 - that they get a warning at 80%, a hop with a 10 second countdown at 90%, and that `n` cancels it;
+- that nothing shows below 80%, and that they can try a hop today with `limithop next` in a project folder where they have used Claude Code or Codex (handing over to another tool starts it on the unfinished work, and that company receives the request and a summary of the session);
 - whether the MCP server was added, and that `limithop mcp remove` takes it out again;
 - that `limithop uninstall` removes the hooks and the MCP server.
 
@@ -128,7 +131,7 @@ Tell the user:
 | Warnings only | `limithop config set auto_switch off` |
 | To allow or forbid a stop | `limithop config set auto.<context>.<account> on` or `off` (ask first for `on`) |
 | To continue an old session | They run `limithop next` in that folder: it asks questions, so you cannot run it for them |
-| To update | `git -C ~/limithop pull`, or `uv tool upgrade limithop` (`pipx upgrade limithop`) followed by `limithop init --yes`, `limithop mcp install` if they use the MCP server, and, with their permission, the shell line of step 5 if theirs is older. Codex users trust the hooks in `/hooks` again. Then a new terminal, and restart open sessions |
-| To remove it | `limithop uninstall`, then delete the `shell-init` line |
+| To update | `git -C ~/limithop pull`, or `uv tool upgrade limithop` (`pipx upgrade limithop`) followed by `limithop init --yes` (add `--shell`, with their permission, if their shell line is older: `limithop doctor` says so), and `limithop mcp install` if they use the MCP server. Codex users trust the hooks in `/hooks` again. Then a new terminal, and restart open sessions |
+| To remove it | `limithop uninstall`. It removes the shell line that `init` added, or turns off a line `init` had replaced; if it says a line is left, ask and delete the `shell-init` line |
 
 More detail: [README](../README.md).

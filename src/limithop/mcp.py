@@ -59,10 +59,11 @@ def _folder(cfg, args) -> str:
 def _stops(cfg, found) -> tuple[str, list[dict]]:
     """(reason why hopping is impossible, stops with room)"""
     if not found:
-        return "This session was not started through limithop. The user can run `limithop next` in this folder instead.", []
+        return ("limithop cannot hop from this session: it was not started through limithop, or cannot be matched to its run "
+                "(a session in a shared server, for example). The user can run `limithop next` in this folder instead."), []
     _, run, ses = found
     if run.get("declined"):
-        return "Hopping is off for this run: the user cancelled a hop, a hop failed, or an argument cannot be kept.", []
+        return "Hopping is off for this run: the user cancelled a hop, a hop failed, an argument cannot be kept, the session uses a shared server, or the config changed during the session.", []
     if core.would_loosen(run, ses.get("mode", "")):
         return "This session has tighter permissions than it started with, and a relaunch would lose them.", []
     st = read_json(core.session_file(run["tool"], ses["sid"]), {}) or {}

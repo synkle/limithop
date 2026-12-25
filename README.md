@@ -51,19 +51,33 @@ git clone https://github.com/synkle/limithop ~/limithop
 ~/limithop/install.sh
 ```
 
-Then add this line to `~/.zshrc` or `~/.bashrc` and open a new terminal:
+`init` asks as little as it can. If more than one of the tools is installed, it asks once which of them may take over your work, and only if you name one, in which folders. Type names such as `codex, claude` or `all`; Enter means none. With several accounts of one tool, name the one that may take over. Then it lists every file it will change and asks once. Answer `h` to add the hooks but leave your shell file alone.
+
+The last change is one line in your shell file (`~/.zshrc`, or `~/.bashrc`; `~/.bash_profile` or your login file for bash on macOS) that turns the account names into commands: `eval "$(PYTHONPATH= limithop shell-init)"`, written with the full path of `limithop` inside a check that keeps your shell quiet if limithop is removed. If `init` is not sure the line would be safe there, or your shell is another one such as fish, it changes nothing, says why and prints the line for you to add. `limithop init --yes` asks nothing, turns on no other tool and leaves the shell file alone unless you add `--shell`.
+
+Open a new terminal and use `claude`, `codex` and `agy` as before. Hopping works in sessions started through these commands; `command claude` skips limithop. An account named like a shell word, such as `test` or `if`, gets no command: use `limithop run <account>`. Check the setup with `limithop doctor`.
+
+**Codex users:** open `codex`, look at the limithop hooks in `/hooks` and trust them. Codex does not run new hooks until you do, and until then limithop cannot warn or hop from a Codex session (work can still be handed to Codex). After your next prompt there, `limithop doctor` says `Codex hooks: have run`.
+
+## Try it now
+
+Automatic hops wait for 90%, and below 80% you do not even get a warning. To see a hop today, make one yourself. Open a new terminal, go to a folder where you have used Claude Code or Codex and run:
 
 ```sh
-eval "$(PYTHONPATH= limithop shell-init)"
+limithop next
 ```
 
-Now use `claude`, `codex` and `agy` as before. Hopping works in sessions started through these commands; `command claude` skips limithop.
+You need a second tool, or a Claude session on a model other than Opus. Pick a session, then where to continue. Another model on the same account reopens the same chat and waits for you. Another tool reads a memo and continues any unfinished work at once, without a countdown: that counts against its limit, and a tool of another company receives your request and a summary of the session. No setting changes, so there is nothing to set back.
 
-**Codex users:** open `codex`, look at the limithop hooks in `/hooks` and trust them. Codex does not run new hooks until you do.
+No session in that folder yet? Run `claude`, send one prompt, leave with `/exit` and run `limithop next` again. In a folder you did not name during setup, it may also ask which group of folders this one belongs to. With the [MCP server](#ask-in-the-chat-mcp) you can instead say "hand this to Codex" in the chat, in a session started through limithop and if you allowed Codex for this folder.
 
-Check the setup with `limithop doctor`. To update, use `uv tool upgrade limithop`, `pipx upgrade limithop` or `git pull` in the checkout, then open a new terminal and restart open sessions. **Coming from 0.1.1 or earlier with uv, pipx or pip,** also run `limithop init` again, `limithop mcp install` if you use the MCP server, replace the line above in your shell file and, if you use Codex, trust the hooks in `/hooks` again.
+**Nothing happens on its own?** Check in `limithop status` that usage has reached 80% for a warning or 90% for a hop, that the session was started with `claude`, `codex` or `agy` in a terminal opened after setup and, for a hop to another tool, that you allowed it in this folder. With no other tool allowed, a hop also needs a Claude session on a model other than Opus and room in the account's overall limit. `limithop doctor` points out a shell line that is not active and Codex hooks that have not run.
 
-Undo the setup with `limithop uninstall`: your other hooks stay, and the original files are in `~/.local/state/limithop/backup`.
+## Update and undo
+
+To update, use `uv tool upgrade limithop`, `pipx upgrade limithop` or `git pull` in the checkout, then open a new terminal and restart open sessions. **Coming from 0.1.1 or earlier with uv, pipx or pip,** also run `limithop init` again, which offers to replace the old line in your shell file, run `limithop mcp install` if you use the MCP server and, if you use Codex, trust the hooks in `/hooks` again.
+
+Undo the setup with `limithop uninstall`: it removes the hooks and the shell line that `init` added (a line `init` had replaced is turned off instead and becomes `:`), keeps your other hooks and lines, and names the folder with the original files (`~/.local/state/limithop/backup`). A line you added yourself stays, and it tells you so.
 
 ## Ask in the chat (MCP)
 
@@ -86,13 +100,13 @@ For any other MCP client, use the command `limithop` with the argument `mcp`. `l
 
 ## Where it hops
 
-Out of the box limithop only switches to another **model on the same account**. By default it does this on its own for Claude Code only (to `opus`, setting `fallback_model`), only if the session is not on that model already and only while both the account's overall limit and that model's own limit have room. Hopping to another tool sends your work to another company, so you turn that on per context, either during `init` or later:
+Out of the box limithop only switches to another **model on the same account**. By default it does this on its own for Claude Code only (to `opus`, setting `fallback_model`), only if the session is not on that model already and only while both the account's overall limit and that model's own limit have room. Hopping to another tool sends your work to another company, so it is off until you allow it for a context: a set of folders, such as work or personal, with its own accounts and allowed stops. Folders outside every context never hop to another tool on their own.
+
+`init` asks which tools may take over and then in which folders, and calls that context `projects`. A tool you name can take over from any of the others, Claude Code included. It asks again on a later run as long as there is no context. Once there is one, change it with:
 
 ```sh
-limithop config set auto.work.codex on
+limithop config set auto.projects.codex on
 ```
-
-A context is a set of folders, such as work or personal, with its own accounts and its own allowed stops. Folders outside every context never hop to another tool.
 
 | When | What happens |
 |---|---|
@@ -130,7 +144,7 @@ Both show every account and let you change thresholds and allowed stops.
 
 - **Windows:** see [the Windows guide](docs/windows.md).
 
-On macOS each account also has **Open a new session**, with its recent folders. It opens in iTerm2, Herdr or Terminal (pick one under **Open sessions in**), and `limithop open <account> [--cwd <folder>] [--with <app>]` does the same from a shell. To use another terminal, add it to `launchers` as a command with `{cmd}`, `{cwd}` or `{account}`, for example `"wezterm": "wezterm start -- /bin/zsh -lic {cmd}"`; do not put quotes around the placeholders.
+On macOS each account also has **Open a new session**, with its recent folders. It opens in iTerm2, Herdr or Terminal (pick one under **Open sessions in**), and `limithop open <account> [--cwd <folder>] [--with <app>]` does the same from a shell. To use another terminal, add it to `launchers` (see [Configuration](#configuration)).
 
 ## Configuration
 
@@ -144,7 +158,8 @@ On macOS each account also has **Open a new session**, with its recent folders. 
 | `auto_switch` | `false` keeps the warnings and memos only |
 | `menubar` | What the macOS menu bar shows: `numbers` (default), `logo` or `both` |
 | `launcher` | App that opens new sessions: `iterm`, `herdr`, `terminal` or a name in `launchers`. Empty picks the first installed one in that order |
-| `launchers` | Your own apps, `{"name": "command with {cmd}"}` |
+| `launchers` | Your own apps, `{"name": "command with {cmd}"}`, such as `"wezterm": "wezterm start -- /bin/zsh -lic {cmd}"`. Put no quotes around `{cmd}`, `{cwd}` or `{account}` |
+| `fallback_model` | The model for `"model"`, per tool. `{"claude": "opus"}` by default |
 | `lang` | `en` or `ko` |
 
 A Claude account with its own `dir` shares instructions, settings and chat history with `~/.claude`, and only the login is separate. The MCP servers in `~/.claude.json` are copied to the new profile, with any keys in their settings. Set `"share": false` to keep everything apart.
@@ -160,11 +175,12 @@ A Claude account with its own `dir` shares instructions, settings and chat histo
 - The prompt you are sending goes to the next tool exactly as you typed it.
 - Codex and agy may ask you to trust a folder the first time they open it.
 - Codex is started with `--no-daemon`, so that its hooks belong to the session.
-- Usage is read every 5 minutes through each tool's own usage command, which does not call a model.
+- agy is started with `--no-server` where agy has that flag, so that its hooks belong to the session. Its conversations then do not stay alive in the shared server after the session ends. `agy agentview` is run without supervision and without the flag. This is not yet confirmed with the real agy.
+- Usage is read through each tool's own usage command, which does not call a model. That happens when you use a session and the last lookup is over 5 minutes old, or every 5 minutes with the menu bar (5 to 10 with the tray). The prompt that starts a lookup is still judged by the previous numbers, and numbers over an hour old are ignored, so the first prompt after a long break may not warn or hop.
 
 ## Status
 
-Version 0.1. The automated tests cover hopping, cancelling and returning with stand-in tools. Hops from Claude Code to another model and to Codex were also tried with the real tools, using made-up usage numbers. Asking in the chat was tried with the real tools in two ways: Claude Code to another model, and Codex to Claude Code. Asking inside agy was not. Codex to agy was tried up to agy's folder trust prompt. A hop at a limit that was really reached, and the tray on a Windows desktop, still need reports. [Tell us how it went](https://github.com/synkle/limithop/issues).
+Version 0.1. The automated tests cover hopping, cancelling and returning with stand-in tools. They include runs that start in Claude Code, Codex and agy. For Codex and agy the stand-ins follow what limithop expects from those tools, so they do not show that the real tools behave that way. Hops from Claude Code to another model and to Codex were also tried with the real tools, using made-up usage numbers. Asking in the chat was tried with the real tools in two ways: Claude Code to another model, and Codex to Claude Code. Asking inside agy was not. Codex to agy was tried up to agy's folder trust prompt. A hop at a limit that was really reached, and the tray on a Windows desktop, still need reports. [Tell us how it went](https://github.com/synkle/limithop/issues).
 
 To convert or hand over a session yourself, look at [baton](https://github.com/kaseban/baton), [Continuo](https://github.com/yoavf/continuo) and [handoff](https://github.com/TStansel/handoff).
 

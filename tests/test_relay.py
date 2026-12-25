@@ -28,6 +28,7 @@ for k in list(os.environ):
 sys.path.insert(0, str(ROOT / "src"))
 from limithop import base, cli, core, hook, install, launch, mcp, settings  # noqa: E402
 from limithop import run as supervisor  # noqa: E402
+from limithop import shellrc  # noqa: E402
 from limithop.tools import REGISTRY  # noqa: E402
 
 WORK = TMP / "work"
@@ -286,6 +287,45 @@ class Hook(Base):
         self.assertNotIn("interrupted", prompt)
         self.assertIn("If there is work left", prompt)
 
+    def next_says(self, model, accounts=("a",), **usage):
+        """What `limithop next` prints for a session of account a on this model when it has nothing to offer."""
+        base.write_json(base.CONFIG, config(accounts={n: config()["accounts"][n] for n in accounts}, contexts={}))
+        put_usage(**usage)
+        session = {"tool": "claude", "sid": "s1", "transcript": transcript(), "last": "x", "model": model,
+                   "at": time.time(), "account": "a", "blocked": False}
+        self.patch(core, "sessions_for", lambda *a: [session])
+        self.patch(core, "refresh", lambda *a: {})
+        self.patch(cli, "_pick", lambda *a: 0)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["next"]), 1)
+        return out.getvalue()
+
+    def test_next_says_when_there_is_nowhere_else_to_go(self):
+        said = self.next_says("claude-opus-5", a=5)
+        self.assertIn("There is no other model or tool to continue with here.", said)
+        self.assertNotIn("Nothing has room", said)
+
+    def test_next_says_nothing_has_room_only_when_something_is_full(self):
+        self.assertIn("Nothing has room", self.next_says("claude-opus-5", a=99))
+        self.assertIn("Nothing has room", self.next_says("claude-opus-5", ("a", "codex"), a=5, codex=99))
+
+    def test_next_says_when_usage_is_unknown(self):
+        for accounts, usage in ((("a",), {}), (("a", "codex"), {"a": 5})):
+            said = self.next_says("claude-opus-5", accounts, **usage)
+            self.assertIn("Could not look up usage for %s" % accounts[-1], said)
+            self.assertNotIn("Nothing has room", said)
+            self.assertNotIn("no other model", said)
+
+    def test_next_says_why_a_tool_cannot_take_over(self):
+        self.not_ready.add("codex")
+        self.assertIn("missing", self.next_says("claude-opus-5", ("a", "codex"), a=5, codex=5))
+
+    def test_handing_over_names_the_company(self):
+        put_usage(a=(5, 5), codex=5)
+        label = "Hand over to codex (sends your work to OpenAI)"
+        self.assertIn(label, [o["label"] for o in core.manual_options(self.cfg, "w", "a")])
+        self.assertIn(label, [o["label"] for o in core.stops(self.cfg, "w", "a", "", {"claude": "a"})])
+
     def test_agy_contract(self):
         self.supervise("agy", "agy")
         put_usage(agy=95, codex=5)
@@ -400,6 +440,48 @@ class Install(Base):
         install.apply(self.cfg, False)
         self.assertEqual(json.loads(s.read_text()), before)
 
+    def codex_line(self):
+        self.patch(core, "refresh", lambda *a: {})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["doctor"])
+        return next(l for l in out.getvalue().splitlines() if "Codex hooks" in l)
+
+    def test_doctor_knows_that_codex_hooks_have_not_run_since_they_were_written(self):
+        hooks = TMP / "home/.codex/hooks.json"
+        shutil.rmtree(hooks.parent, ignore_errors=True)
+        hooks.parent.mkdir(parents=True)
+        install.apply(self.cfg, True)
+        self.assertIn("never ran yet", self.codex_line())
+        self.assertIn("then send a prompt there", self.codex_line())  # Trusting alone leaves this line as it is.
+        state = core.session_file("codex", "old")
+        base.write_json(state, {"tool": "codex", "account": "codex"})
+        written = hooks.stat().st_mtime
+        os.utime(state, (written - 60, written - 60))
+        self.assertIn("trust them again in /hooks, then send a prompt there", self.codex_line())
+        os.utime(state, (written + 60, written + 60))
+        self.assertIn("have run", self.codex_line())
+        base.write_json(state, {"tool": "codex", "account": "gone"})  # Another profile's session proves nothing here.
+        os.utime(state, (written + 60, written + 60))
+        self.assertIn("trust them again in /hooks, then send a prompt there", self.codex_line())
+
+    def test_doctor_does_not_count_a_session_still_running_the_former_command(self):
+        hooks = TMP / "home/.codex/hooks.json"
+        shutil.rmtree(hooks.parent, ignore_errors=True)
+        hooks.parent.mkdir(parents=True)
+        install.apply(self.cfg, True)
+        state = core.session_file("codex", "open")
+        for form, want in (("script", "trust them again"), (install.command("codex"), "have run"), (None, "have run")):
+            base.write_json(state, dict({"account": "codex"}, **({"form": form} if form else {})))
+            os.utime(state, (hooks.stat().st_mtime + 60,) * 2)
+            self.assertIn(want, self.codex_line(), form)
+
+    def test_the_codex_hook_records_how_it_was_started(self):
+        event = json.dumps({"hook_event_name": "SessionStart", "session_id": "form", "cwd": str(WORK), "source": "startup"})
+        r = subprocess.run([str(ROOT / "bin/limithop"), "hook", "codex"], input=event, capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, LIMITHOP_PYTHON=sys.executable))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(base.read_json(core.session_file("codex", "form"))["form"], install.command("codex"))
+
     def test_broken_settings_file_does_not_crash_doctor(self):
         s = TMP / "home/.claude/settings.json"
         s.parent.mkdir(parents=True, exist_ok=True)
@@ -456,6 +538,703 @@ class Install(Base):
         self.assertIn("unexpected format", line)
         self.assertEqual(s.read_text(), '{"hooks": []}')
 
+class Setup(Base):
+    """limithop init, uninstall and doctor in an empty temporary HOME, with answers typed for the user."""
+    HOME = TMP / "setup home"
+    OLD, DOCUMENTED = 'eval "$(limithop shell-init)"', 'eval "$(PYTHONPATH= limithop shell-init)"'
+
+    def setUp(self):
+        super().setUp()
+        base.CONFIG.unlink()
+        shutil.rmtree(self.HOME, ignore_errors=True)
+        (self.HOME / "code").mkdir(parents=True)
+        zsh = shutil.which("zsh")
+        if not zsh:  # The files are only syntax checked, and bash does for what is written here.
+            zsh = str(TMP / "zsh")
+            if not os.path.exists(zsh):
+                os.symlink(shutil.which("bash"), zsh)
+        env = mock.patch.dict(os.environ, HOME=str(self.HOME), SHELL=zsh, PATH="/usr/bin:/bin")
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("ZDOTDIR", None)
+        for module in (base, install, shellrc):
+            self.patch(module, "HOME", self.HOME)
+        self.patch(core, "refresh", lambda *a: {})
+        self.tools = ["claude"]
+        self.patch(cli, "binary", lambda t: "/x/" + t if t in self.tools else None)
+        self.rc = self.HOME / ".zshrc"
+        self.command = shlex.quote(str(ROOT / "bin/limithop"))
+        self.line = self.guarded(self.command)
+
+    @staticmethod
+    def guarded(command):
+        return 'if [ -x %s ]; then eval "$(PYTHONPATH= %s shell-init)"; fi' % (command, command)
+
+    def limithop(self, *args, answers=()):
+        """Returns (output, questions). A question past the last answer gets the end of input, as without a terminal."""
+        asked, left = [], list(answers)
+
+        def answer(question=""):
+            asked.append(question)
+            if not left:
+                raise EOFError
+            return left.pop(0)
+        with mock.patch("builtins.input", answer), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.code = cli.main(list(args))
+        self.assertEqual(left, [], out.getvalue())
+        return out.getvalue(), asked
+
+    def init(self, *answers, args=()):
+        return self.limithop("init", *args, answers=answers)
+
+    def settings(self):
+        return base.read_json(base.CONFIG)
+
+    def files(self):
+        return {str(p.relative_to(self.HOME)): p.read_bytes() for p in sorted(self.HOME.rglob("*")) if p.is_file()}
+
+    def hooked(self, tool="claude"):
+        path = self.HOME / {"claude": ".claude/settings.json", "codex": ".codex/hooks.json"}[tool]
+        return path.exists() and "limithop" in path.read_text()
+
+    def test_claude_alone_takes_one_answer(self):
+        out, asked = self.init("")
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(self.hooked())
+        self.assertEqual(self.rc.read_text(), self.line + "\n")
+        self.assertIn(str(self.HOME / ".claude/settings.json"), out)
+        self.assertIn(str(self.rc), out)
+        self.assertIn(self.line, out)
+        self.assertEqual(out.strip().splitlines()[-1], "Next: open a new terminal and run claude")
+        self.assertNotIn("type /hooks", out)
+        self.assertIn("      %s\n" % self.line, out)  # On a line of its own.
+        self.assertNotIn("Config written", out)
+        self.assertNotIn("mcp", out)
+        self.assertIn(str(base.CONFIG), out)
+        self.assertEqual(self.settings()["contexts"], {})
+
+    def test_another_tool_is_off_unless_named(self):
+        self.tools = ["claude", "codex", "agy"]
+        for answer in ("", "n", "none"):
+            base.CONFIG.unlink(missing_ok=True)
+            out, asked = self.init(answer, "")
+            self.assertEqual(len(asked), 2)  # One question for all tools, then the confirmation.
+            self.assertIn("claude (Anthropic), codex (OpenAI), agy (Google)", asked[0])
+            self.assertIn("read the full transcript", asked[0])
+            self.assertIn("(names, all, Enter for none)", asked[0])
+            self.assertEqual(self.settings()["contexts"], {})
+
+    def test_one_tool_is_not_asked_about(self):
+        for tool in ("claude", "codex", "agy"):
+            base.CONFIG.unlink(missing_ok=True)
+            self.tools = [tool]
+            self.assertEqual([q for q in self.init("n")[1] if "another tool" in q], [])
+
+    def test_the_first_tool_can_take_over_too(self):
+        self.tools = ["claude", "codex"]
+        out, asked = self.init("Claude", "~/code", "")
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(self.settings()["contexts"]["projects"]["auto"], ["model", "claude"])
+        cfg = base.load()
+        put_usage(claude=5, codex=95)  # From a codex session the hop goes to claude, and codex never to itself.
+        self.assertEqual([o["account"] for o in core.stops(cfg, "projects", "codex", "", {"codex": "codex"})], ["claude"])
+
+    def test_names_all_and_the_order_given(self):
+        self.tools = ["claude", "codex", "agy"]
+        for answer, want in (("all", ["claude", "codex", "agy"]), ("agy, codex", ["agy", "codex"]), ("codex codex", ["codex"])):
+            with self.subTest(answer=answer):
+                base.CONFIG.unlink(missing_ok=True)
+                self.init(answer, "~/code", "")
+                self.assertEqual(self.settings()["contexts"]["projects"]["auto"], ["model", *want])
+
+    def two_claude_accounts(self, first, second):
+        claude = {"tool": "claude"}
+        base.write_json(base.CONFIG, config(accounts={first: claude, second: claude, "codex": {"tool": "codex"}}, contexts={}))
+
+    def auto(self):
+        return self.settings()["contexts"]["projects"]["auto"]
+
+    def test_an_account_is_taken_exactly_as_typed(self):
+        for order in (("work", "claude"), ("claude", "work")):
+            for typed in ("claude", "work"):
+                with self.subTest(order=order, typed=typed):
+                    self.two_claude_accounts(*order)
+                    out, asked = self.init(typed, "~/code", "")
+                    self.assertIn("%s (Anthropic), %s (Anthropic), codex (OpenAI)" % order, asked[0])
+                    self.assertIn("in the order to try", asked[0])
+                    self.assertEqual(self.auto(), ["model", typed])
+
+    def test_two_accounts_of_one_tool_or_all_of_them_are_asked_again(self):
+        for typed in ("work claude", "claude, codex, work", "all"):
+            with self.subTest(typed=typed):
+                self.two_claude_accounts("work", "claude")
+                out, asked = self.init(typed, "codex, work", "~/code", "")
+                self.assertEqual(len(asked), 4)
+                self.assertIn("never switches between", out)
+                self.assertEqual(self.auto(), ["model", "codex", "work"])
+
+    def test_unknown_names_are_asked_again(self):
+        self.tools = ["claude", "codex"]
+        out, asked = self.init("y", "agy", "codex, gemini", "codex", "~/code", "")
+        self.assertEqual(len(asked), 6)
+        self.assertIn("Not one of these names: y", out)
+        self.assertEqual(self.settings()["contexts"]["projects"]["auto"], ["model", "codex"])
+
+    def test_allowed_tool_and_folders_make_one_context(self):
+        self.tools = ["claude", "codex", "agy"]
+        out, asked = self.init("codex", "~/code, %s" % (WORK), "")
+        self.assertEqual(len(asked), 3)
+        self.assertIn("(for example ~/code, ~/work; Enter for none)", asked[1])
+        self.assertIn("never send work to another tool", out)
+        self.assertEqual(self.settings()["contexts"], {"projects": {"label": "Projects", "paths": ["~/code", str(WORK)],
+                                                                    "accounts": ["claude", "codex", "agy"], "auto": ["model", "codex"]}})
+        last = out.strip().splitlines()[-2:]
+        self.assertEqual(last[0], "Next: open a new terminal and run claude")
+        self.assertIn("type /hooks", last[1])
+
+    def test_no_folder_means_no_context(self):
+        self.tools = ["claude", "codex"]
+        out, asked = self.init("codex", "", "")
+        self.assertEqual((len(asked), self.settings()["contexts"]), (3, {}))
+
+    def test_folders_that_do_not_exist_or_cover_everything_are_asked_again(self):
+        self.tools = ["claude", "codex"]
+        out, asked = self.init("codex", "~/code, ~/nope", "~", "", "/", "n", str(self.HOME.parent), "", "~/code", "")
+        self.assertIn("No such folder: ~/nope", out)
+        self.assertEqual(sum("everything" in q for q in asked), 3)
+        self.assertEqual(self.settings()["contexts"]["projects"]["paths"], ["~/code"])
+
+    def test_home_needs_an_explicit_yes(self):
+        self.tools = ["claude", "codex"]
+        self.init("codex", "~", "y", "")
+        self.assertEqual(self.settings()["contexts"]["projects"]["paths"], ["~"])
+
+    def test_no_changes_without_a_yes(self):
+        for answers, code in ((("n",), 0), ((), 1)):
+            out, asked = self.init(*answers)
+            self.assertEqual((len(asked), self.code), (1, code))
+            self.assertFalse(self.hooked() or self.rc.exists() or base.CONFIG.exists())
+            self.assertNotIn("open a new terminal", out)
+
+    def test_no_config_when_the_input_ends_before_the_last_answer(self):
+        self.tools = ["claude", "codex"]
+        for answers in ((), ("codex",), ("codex", "~/code")):
+            out, asked = self.init(*answers)
+            self.assertEqual((len(asked), self.code), (len(answers) + 1, 1))
+            self.assertFalse(base.CONFIG.exists() or self.hooked() or self.rc.exists())
+            self.assertIn("nothing was changed", out.lower())
+
+    def test_a_tool_refused_once_can_be_allowed_later(self):
+        self.tools = ["claude", "codex"]
+        self.init("n", "")
+        before = self.files()
+        with self.assertRaisesRegex(base.ConfigError, "limithop init"):
+            settings.apply(self.settings(), "auto.projects.codex", "on")
+        self.assertEqual((len(self.init("n")[1]), self.files()), (1, before))
+        out, asked = self.init("codex", "~/code", "")
+        self.assertEqual((len(asked), self.code), (3, 0))
+        self.assertEqual(self.settings()["contexts"]["projects"]["auto"], ["model", "codex"])
+        self.assertEqual(self.init()[1], [])
+
+    def test_hooks_without_the_shell_file(self):
+        out, asked = self.init("h")
+        self.assertIn("h: hooks only", asked[0])
+        self.assertTrue(self.hooked())
+        self.assertFalse(self.rc.exists())
+        self.assertIn(self.line, out)
+        self.assertEqual(out.strip().splitlines()[-1], "Next: after adding the line above, open a new terminal and run claude")
+
+    def test_init_on_a_finished_setup_asks_and_changes_nothing(self):
+        self.tools = ["claude", "codex"]
+        self.init("codex", "~/code", "")
+        before = self.files()
+        out, asked = self.init()
+        self.assertEqual((asked, self.files()), ([], before))
+        self.assertIn("type /hooks", out)
+        state = core.session_file("codex", "s")
+        base.write_json(state, {"account": "codex"})
+        os.utime(state, (time.time() + 60,) * 2)
+        self.assertNotIn("type /hooks", self.init()[0])
+
+    def test_hooks_of_others_added_later_do_not_bring_the_question_back(self):
+        self.init("")
+        path = self.HOME / ".claude/settings.json"
+        data = base.read_json(path)
+        data["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "other"}]})
+        base.write_json(path, data)
+        before = self.files()
+        self.assertEqual((self.init()[1], self.files()), ([], before))
+
+    def test_yes_never_turns_on_a_tool_or_edits_the_shell_file(self):
+        self.tools = ["claude", "codex"]
+        out, asked = self.init(args=["--yes"])
+        self.assertEqual((asked, self.settings()["contexts"]), ([], {}))
+        self.assertTrue(self.hooked() and self.hooked("codex"))
+        self.assertFalse(self.rc.exists())
+        self.assertIn(self.line, out)
+        self.assertIn("--shell", out)
+        out, asked = self.init(args=["--yes", "--shell"])
+        self.assertEqual(asked, [])
+        self.assertEqual(self.rc.read_text(), self.line + "\n")
+
+    # ---------- the shell file ----------
+
+    def edit(self, before, answer="", rc=None):
+        """init over a shell file with these bytes. Returns its bytes after."""
+        rc = rc or self.rc
+        if before is not None:
+            rc.write_bytes(before)
+        self.out, self.asked = self.init(*([answer] if answer is not None else []))
+        return rc.read_bytes()
+
+    GUARDS = b"case $- in *i*) ;; *) return;; esac\nf() {\nreturn\n}\nexec 2>&2\nif false; then\nexit\nfi\n"
+
+    def test_every_other_byte_is_kept(self):
+        line = self.line.encode()
+        for before, want in ((b"a=1", b"a=1\n" + line + b"\n"), (b"a=1\r\nb=2\r\n", b"a=1\r\nb=2\r\n" + line + b"\n"),
+                             (b"\xff\n\n", b"\xff\n\n" + line + b"\n"), (b"", line + b"\n"),
+                             (b"# " + self.DOCUMENTED.encode() + b"\n", b"# " + self.DOCUMENTED.encode() + b"\n" + line + b"\n"),
+                             (self.GUARDS, self.GUARDS + line + b"\n")):
+            with self.subTest(before=before):
+                base.CONFIG.unlink(missing_ok=True)
+                self.assertEqual(self.edit(before), want)
+                self.limithop("uninstall")
+                self.assertEqual(self.rc.read_bytes(), before)
+
+    def test_link_and_permissions_stay_and_a_backup_is_made(self):
+        real = self.HOME / "dotfiles/zshrc"
+        real.parent.mkdir()
+        real.write_bytes(b"a=1\n")
+        real.chmod(0o640)
+        self.rc.symlink_to(real)
+        self.edit(None)
+        self.assertTrue(self.rc.is_symlink())
+        self.assertEqual((real.stat().st_mode & 0o777, real.read_text()), (0o640, "a=1\n" + self.line + "\n"))
+        self.assertIn(str(real), self.out)
+        self.assertIn(b"a=1\n", [p.read_bytes() for p in (base.STATE_DIR / "backup").iterdir()])
+
+    def test_a_shell_file_that_cannot_be_written_is_left(self):
+        self.rc.write_text("a=1\n")
+        self.rc.chmod(0o444)
+        self.addCleanup(self.rc.chmod, 0o644)
+        self.assertEqual(self.edit(None), b"a=1\n")
+        self.assertIn("did not change", self.out)
+        self.assertIn(self.line, self.out)
+        self.assertTrue(self.hooked())
+
+    def test_the_old_documented_line_is_replaced(self):
+        for old in (self.OLD, self.DOCUMENTED):  # limithop is not on PATH here, so the bare name would not be found.
+            with self.subTest(old=old):
+                base.CONFIG.unlink(missing_ok=True)
+                after = self.edit(("a=1\n  %s\nb=2\n%s\n" % (old, self.OLD)).encode())
+                self.assertEqual(after, ("a=1\n  %s\nb=2\n:\n" % self.line).encode())
+                self.assertIn("replaces", self.out)
+                self.limithop("uninstall")
+                self.assertEqual(self.rc.read_bytes(), b"a=1\n  :\nb=2\n:\n")
+
+    def test_an_old_line_with_a_carriage_return_is_not_rewritten(self):
+        before = (self.OLD + "\r\n").encode()  # fi before a carriage return is no fi.
+        self.assertEqual(self.edit(before), before)
+        self.assertIn("would not pass", self.out)
+
+    def test_the_documented_line_stays_when_limithop_is_on_path(self):
+        os.environ["PATH"] = "%s:/usr/bin:/bin" % (ROOT / "bin")
+        before = (self.DOCUMENTED + "\n").encode()
+        self.assertEqual(self.edit(before), before)
+        self.assertNotIn("adds", self.out)
+        self.assertEqual(self.out.strip().splitlines()[-1], "Next: open a new terminal and run claude")
+
+    def test_a_hand_written_line_is_left_alone(self):
+        for mine in ('[ -t 1 ] && eval "$(limithop shell-init)"', "source <(~/.local/bin/limithop shell-init)"):
+            with self.subTest(mine=mine):
+                shutil.rmtree(self.HOME / ".claude", ignore_errors=True)  # So that there is something to ask about.
+                before = (mine + "\n" + self.OLD + "\n").encode()
+                self.assertEqual(self.edit(before), before)
+                self.assertIn(mine, self.out)
+
+    def test_a_line_in_another_file_of_the_shell_is_not_repeated(self):
+        profile = self.HOME / ".zshenv"
+        profile.write_text(self.line + "\n")
+        self.init("")
+        self.assertFalse(self.rc.exists())
+
+    def test_the_file_follows_the_shell(self):
+        def target(shell, platform="linux", files=(), **env):
+            for f in (".zshrc", ".bashrc", ".bash_profile", ".bash_login", ".profile"):
+                (self.HOME / f).unlink(missing_ok=True)
+            for f in files:
+                (self.HOME / f).write_text("x\n")
+            with mock.patch.dict(os.environ, SHELL=shell, **env), mock.patch.object(shellrc.sys, "platform", platform):
+                found = shellrc.target()
+            return found and str(found.relative_to(self.HOME))
+        self.assertEqual(target("/usr/bin/zsh"), ".zshrc")
+        self.assertEqual(target("/bin/zsh", ZDOTDIR=str(self.HOME / "z")), "z/.zshrc")
+        self.assertEqual(target("/bin/bash"), ".bashrc")
+        self.assertEqual(target("/bin/bash", "darwin"), ".bash_profile")
+        self.assertEqual(target("/bin/bash", "darwin", [".profile", ".bashrc"]), ".profile")  # A new .bash_profile would hide it.
+        self.assertEqual(target("/bin/bash", "darwin", [".profile", ".bash_profile"]), ".bash_profile")
+        self.assertIsNone(target("/opt/homebrew/bin/fish"))
+        self.assertIsNone(target(""))
+
+    def test_bash_on_macos_counts_bashrc_only_when_it_is_read(self):
+        os.environ["SHELL"] = "/bin/bash"
+        self.patch(shellrc.sys, "platform", "darwin")
+        bashrc, profile = self.HOME / ".bashrc", self.HOME / ".bash_profile"
+        bashrc.write_text(self.line + "\n")
+        profile.write_text(". ~/.bashrc\n")
+        self.init("")
+        self.assertEqual(profile.read_text(), ". ~/.bashrc\n")
+        profile.write_text("x=1\n")
+        self.init("")
+        self.assertEqual(profile.read_text(), "x=1\n" + self.line + "\n")
+
+    def test_fish_gets_instructions(self):
+        os.environ["SHELL"] = "/opt/homebrew/bin/fish"
+        out, asked = self.init("")
+        self.assertTrue(self.hooked())
+        self.assertIn("function claude; %s run claude -- $argv; end" % shlex.quote(str(ROOT / "bin/limithop")), out)
+        self.assertFalse(self.rc.exists())
+
+    # ---------- uninstall and doctor ----------
+
+    def test_uninstall_removes_only_the_line_init_wrote(self):
+        self.edit(b"a=1\n")
+        self.rc.write_bytes(self.rc.read_bytes() + b"b=2\n")
+        out, _ = self.limithop("uninstall")
+        self.assertEqual(self.rc.read_bytes(), b"a=1\nb=2\n")
+        self.assertNotIn("Remove the limithop line", out)
+        self.assertIn(str(self.rc), out)
+
+    def test_uninstall_leaves_a_changed_or_hand_written_line(self):
+        for written in (True, False):
+            with self.subTest(written_by_init=written):
+                shutil.rmtree(base.STATE_DIR, ignore_errors=True)
+                self.rc.unlink(missing_ok=True)
+                base.CONFIG.unlink(missing_ok=True)
+                shutil.rmtree(self.HOME / ".claude", ignore_errors=True)
+                if written:
+                    self.edit(None)
+                    self.rc.write_text(self.line + " # mine\n")
+                else:
+                    self.rc.write_text(self.line + "\n")
+                before = self.rc.read_bytes()
+                out, _ = self.limithop("uninstall")
+                self.assertEqual(self.rc.read_bytes(), before)
+                self.assertIn("Remove the limithop line", out)
+
+    def test_doctor_reports_the_shell_line(self):
+        def line():
+            return next(l for l in self.limithop("doctor")[0].splitlines() if "shell line" in l)
+        self.init("h")
+        self.assertIn("not in", line())
+        self.rc.write_text(self.OLD + "\n")
+        self.assertIn("old", line())
+        self.rc.write_text("x && " + self.OLD + "\n")
+        self.assertIn("hand-written", line())
+        self.rc.unlink()
+        self.init("")
+        os.environ["LIMITHOP_SHELL"] = str(os.getppid())  # As the shell that read the line and runs doctor.
+        self.assertTrue(line().startswith("ok"))
+        self.assertNotIn("FAIL limithop command", self.limithop("doctor")[0])  # The shell line provides it.
+
+    def test_the_line_works_without_limithop_on_path(self):
+        self.init("")
+        base.write_json(base.CONFIG, config(accounts={n: {"tool": "claude"} for n in ("a", "if", "cd", "eval", "unalias", "command", "-a", "limithop", "test")},
+                                            contexts={}))
+        bindir = TMP / "setup bin"
+        bindir.mkdir(exist_ok=True)
+        fresh_executable(bindir / "claude", '#!/bin/sh\necho "claude $*"\n')
+        env = dict(os.environ, PATH="%s:/usr/bin:/bin" % bindir, LIMITHOP_PYTHON=sys.executable)
+        script = 'alias ll="ls"\n. %s\ncd /; a x; limithop --version; test 1 = 1 && echo alive; alias ll' % shlex.quote(str(self.rc))
+        for shell in Installed.SHELLS:
+            with self.subTest(shell=shell[0]):
+                r = subprocess.run([*shell, script], capture_output=True, text=True, timeout=120, env=env, cwd=str(self.HOME))
+                self.assertEqual(r.stdout.splitlines()[:3], ["claude x", cli.__version__, "alive"], r.stderr)
+                self.assertIn("ll", r.stdout.splitlines()[3])
+                self.assertNotIn("limithop run if", r.stderr)
+
+    def test_a_line_init_wrote_for_another_place_is_replaced(self):
+        self.edit(None)
+        moved = 'eval "$(PYTHONPATH= /gone/limithop shell-init)"'
+        for moved in ('eval "$(PYTHONPATH= /gone/limithop shell-init)"', self.guarded("/gone/limithop")):  # The earlier form too.
+            with self.subTest(moved=moved):
+                shutil.rmtree(self.HOME / ".claude", ignore_errors=True)
+                base.write_json(shellrc.RECORD, {str(self.rc): {"line": moved, "lead": False, "appended": True, "shell": "zsh"}})
+                self.assertEqual(self.edit((moved + "\n").encode()), (self.line + "\n").encode())
+                self.limithop("uninstall")
+                self.assertEqual(self.rc.read_bytes(), b"")  # Still the line init appended.
+
+    def test_yes_does_not_suggest_adding_a_second_line(self):
+        self.rc.write_text(self.OLD + "\n")
+        out, _ = self.init(args=["--yes"])
+        self.assertIn("older limithop line", out)
+        self.assertEqual(out.strip().splitlines()[-1], "Next: after adding the line above, open a new terminal and run claude")
+        self.assertNotIn("add this line", out)
+        self.assertEqual(self.rc.read_text(), self.OLD + "\n")
+
+    def test_a_shell_file_that_cannot_be_read_is_left(self):
+        self.rc.write_text("a=1\n")
+        self.rc.chmod(0o200)
+        self.addCleanup(self.rc.chmod, 0o644)
+        out, _ = self.init("")
+        self.assertIn("did not change", out)
+        self.rc.chmod(0o644)
+        self.assertEqual(self.rc.read_text(), "a=1\n")
+
+    def test_the_file_is_read_again_after_the_question(self):
+        def answer(question):
+            self.rc.write_text("typed meanwhile\n")
+            return ""
+        with mock.patch("builtins.input", answer), contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["init"])
+        self.assertEqual(self.rc.read_text(), "typed meanwhile\n" + self.line + "\n")
+
+    def refused(self, before, why):
+        self.rc.write_bytes(before)
+        base.CONFIG.unlink(missing_ok=True)
+        shutil.rmtree(self.HOME / ".claude", ignore_errors=True)
+        out, _ = self.init("")
+        self.assertEqual(self.rc.read_bytes(), before, out)
+        self.assertIn(why, out)
+        self.assertIn("  %s\n" % self.line, out)
+        self.assertEqual(out.strip().splitlines()[-1], "Next: after adding the line above, open a new terminal and run claude")
+        self.assertTrue(self.hooked())
+
+    def test_nothing_is_appended_where_the_line_would_not_run_as_written(self):
+        for before, why in ((b"a=1 \\\n", "middle of a line"), (b"a=1 \\", "middle of a line"), (b"a=1\r", "middle of a line"),
+                            (b"true &&\n\n# end\n", "middle of a line"), (b"echo | # pipe\n", "middle of a line"),
+                            (b"cat <<EOF\ntext\n", "here-document"), (b"cat <<-'END'\n", "here-document"), (b"if true\n", "syntax"),
+                            (b"echo 'open\n", "syntax"), (b"exit\n", "line 1"), (b"a=1\nreturn 0\nb=2\n", "line 2"),
+                            (b"exec fish\n", "line 1"), (b"f() { :; }\nexec /bin/sh -l\n", "line 2")):
+            with self.subTest(before=before):
+                self.refused(before, why)
+
+    def test_a_line_that_is_there_but_not_reached_is_not_called_ready(self):
+        for before in ("exit\n%s\n", "cat <<EOF\n%s\n"):
+            with self.subTest(before=before):
+                base.CONFIG.unlink(missing_ok=True)
+                self.rc.write_text(before % self.line)
+                out, _ = self.init("")
+                self.assertEqual(out.strip().splitlines()[-1].split(",")[0], "Next: after adding the line above")
+
+    def test_a_shell_file_that_fails_to_read_is_not_written(self):
+        self.rc.write_text("a=1\n")
+        real = Path.read_bytes
+
+        def read(path):
+            if path.name == ".zshrc":
+                raise OSError(5, "Input/output error")
+            return real(path)
+        with mock.patch.object(Path, "read_bytes", read):
+            out, _ = self.init("")
+        self.assertEqual(self.rc.read_text(), "a=1\n")
+        self.assertIn("Input/output error", out)
+        self.assertNotIn("Shell file updated", out)
+
+    def test_a_change_just_before_the_file_is_replaced_is_kept(self):
+        self.rc.write_text("a=1\n")
+        clone = shellrc._clone
+
+        def meanwhile(source, to):
+            clone(source, to)
+            self.rc.write_text("b=2\n")
+        self.patch(shellrc, "_clone", meanwhile)
+        out, _ = self.init("")
+        self.assertEqual(self.rc.read_text(), "b=2\n")
+        self.assertIn("changed", out)
+        self.assertEqual(list(self.HOME.glob(".*.zshrc*")) + list(self.HOME.glob("..zshrc*")), [])
+
+    def test_the_record_comes_first(self):
+        self.rc.write_text("a=1\n")
+        real = base.write_json
+
+        def write(path, *a):
+            if Path(path).name == "shell.json":
+                raise OSError(28, "No space left on device")
+            return real(path, *a)
+        self.patch(shellrc, "write_json", write)
+        out, _ = self.init("")
+        self.assertEqual(self.rc.read_text(), "a=1\n")
+        self.assertIn("No space left", out)
+
+    def test_a_shell_file_of_another_user_is_left(self):
+        self.rc.write_text("a=1\n")
+        real = os.stat
+
+        def stat(path, *a, **kw):
+            st = real(path, *a, **kw)
+            return os.stat_result(st[:4] + (st.st_uid + 1,) + st[5:]) if str(path).endswith(".zshrc") else st
+        with mock.patch.object(shellrc.os, "stat", stat):
+            out, _ = self.init("")
+        self.assertEqual(self.rc.read_text(), "a=1\n")
+        self.assertIn("another user", out)
+
+    @unittest.skipUnless(sys.platform == "darwin" or hasattr(os, "setxattr"), "no extended attributes here")
+    def test_extended_attributes_and_acls_stay(self):
+        self.rc.write_text("a=1\n")
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/xattr", "-w", "user.mine", "kept", str(self.rc)], check=True)
+            subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(self.rc)], check=True)
+
+            def look():
+                return (subprocess.run(["/usr/bin/xattr", "-p", "user.mine", str(self.rc)], capture_output=True, text=True).stdout,
+                        subprocess.run(["/bin/ls", "-le", str(self.rc)], capture_output=True, text=True).stdout.splitlines()[1:])
+        else:
+            os.setxattr(self.rc, "user.mine", b"kept")
+
+            def look():
+                return os.getxattr(self.rc, "user.mine")
+        before = look()
+        self.init("")
+        self.assertIn(self.line, self.rc.read_text())
+        self.assertEqual(look(), before)
+
+    def test_removing_the_line_never_leaves_broken_syntax(self):
+        os.environ["SHELL"] = "/bin/bash"
+        self.patch(shellrc.sys, "platform", "linux")
+        rc = self.HOME / ".bashrc"
+        self.init("")
+        rc.write_text("if true; then\n%s\nfi\n" % self.line)  # Moved into a block by the user.
+        self.limithop("uninstall")
+        self.assertEqual(rc.read_text(), "if true; then\n:\nfi\n")
+
+    def test_an_old_line_inside_a_here_document_is_left_as_text(self):
+        before = "%s\ncat <<EOF\n%s\nEOF\n" % (self.line, self.OLD)
+        self.assertEqual(self.edit(before.encode()), before.encode())
+
+    def test_uninstall_removes_the_empty_file_init_made_and_names_the_backups(self):
+        self.init("")
+        out, _ = self.limithop("uninstall")
+        self.assertFalse(self.rc.exists())
+        self.assertIn(str(base.STATE_DIR / "backup"), out)
+        self.rc.write_text("")  # The user's own empty file stays.
+        self.init("")
+        self.limithop("uninstall")
+        self.assertEqual(self.rc.read_text(), "")
+
+    def test_a_removed_limithop_is_silent_at_shell_start(self):
+        r = subprocess.run(["sh", "-c", self.guarded("/gone/limithop") + "\necho ok"], capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.stdout, r.stderr), ("ok\n", ""))
+
+    def test_zdotdir_set_in_zshenv_makes_the_file_doubtful(self):
+        (self.HOME / ".zshenv").write_text("ZDOTDIR=~/.config/zsh\n")
+        out, _ = self.init("")
+        self.assertFalse(self.rc.exists())
+        self.assertIn("ZDOTDIR", out)
+
+    def test_a_line_in_a_file_bash_does_not_read_does_not_count(self):
+        os.environ["SHELL"] = "/bin/bash"
+        self.patch(shellrc.sys, "platform", "darwin")
+        profile, login = self.HOME / ".profile", self.HOME / ".bash_profile"
+        profile.write_text(self.line + "\n")
+        login.write_text("x=1\n")
+        self.init("")
+        self.assertEqual(login.read_text(), "x=1\n" + self.line + "\n")
+        login.write_text("source ~/.profile\n")
+        self.init()
+        self.assertEqual(login.read_text(), "source ~/.profile\n")
+
+    def test_shell_word_accounts_are_noted_by_init_and_doctor(self):
+        base.write_json(base.CONFIG, config(accounts={"claude": {"tool": "claude"}, "test": {"tool": "claude"}}, contexts={}))
+        self.assertIn("limithop run test", self.init("")[0])
+        self.assertIn("limithop run test", self.limithop("doctor")[0])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.limithop("shell-init")
+        self.assertEqual(err.getvalue(), "")
+
+    def test_doctor_suggests_the_mcp_server_until_it_is_registered(self):
+        self.init("")
+        self.assertIn("limithop mcp install", self.limithop("doctor")[0])
+
+    def test_inits_at_the_same_time_keep_the_record(self):
+        go = TMP / "go"
+        shutil.rmtree(go, ignore_errors=True)
+        go.mkdir()
+        # Real processes, started together, slowed where they read the record and write the file so that they overlap.
+        code = ("import os, sys, time; sys.path.insert(0, %r); from limithop import cli, shellrc; write, records = shellrc._write, shellrc._records\n"
+                "shellrc._write = lambda *a: (time.sleep(1), write(*a))[1]\n"
+                "shellrc._records = lambda: (records(), time.sleep(0.5))[0]\n"
+                "open(os.path.join(%r, str(os.getpid())), 'w').close()\n"
+                "while len(os.listdir(%r)) < 4: time.sleep(0.01)\n"
+                "sys.exit(cli.main(['init', '--yes', '--shell']))") % (str(ROOT / "src"), str(go), str(go))
+        self.init("n")
+        base.write_json(base.CONFIG, config(accounts={"claude": {"tool": "claude"}}, contexts={}))
+        running = [subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(4)]
+        results = [(p.communicate(timeout=120), p.returncode) for p in running]
+        self.assertEqual([c for _, c in results], [0] * 4, results)
+        self.assertEqual(self.rc.read_text(), self.line + "\n")
+        self.assertEqual(base.read_json(shellrc.RECORD)[str(self.rc)]["line"], self.line)
+        self.limithop("uninstall")
+        self.assertFalse(self.rc.exists())
+
+    def test_a_record_stays_when_its_line_is_in_the_file_after_a_failed_write(self):
+        write = shellrc._write
+
+        def then_fails(*a):
+            write(*a)
+            raise OSError(5, "late error")
+        self.patch(shellrc, "_write", then_fails)
+        self.init("")
+        self.assertEqual(base.read_json(shellrc.RECORD)[str(self.rc)]["line"], self.line)
+
+    def test_many_functions_that_return_do_not_refuse_the_file(self):
+        before = "".join("f%d() {\nreturn\n}\n" % i for i in range(60))
+        self.assertEqual(self.edit(before.encode()).decode(), before + self.line + "\n")
+
+    def test_left_over_temporary_files_of_ours_are_removed_and_no_others(self):
+        ours, other = self.HOME / "..zshrc.limithop-tmp.ab_12xyz", self.HOME / "..zshrcab_12xyz"
+        longer = self.HOME / "..zshrc.limithop-tmp.ab_12xyz.bak"
+        for f in (ours, other, longer):
+            f.write_text("x")
+        self.init("")
+        self.assertEqual([f.exists() for f in (ours, other, longer)], [False, True, True])
+
+    def test_uninstall_says_turned_off_for_a_line_it_does_not_delete(self):
+        self.rc.write_text(self.OLD + "\n")
+        self.init("")
+        out, _ = self.limithop("uninstall")
+        self.assertEqual(self.rc.read_text(), ":\n")
+        self.assertIn("Shell line turned off: %s" % self.rc, out)
+        self.assertNotIn("Shell line removed", out)
+
+    def test_doctor_says_when_the_line_is_not_active_in_this_terminal(self):
+        self.init("")
+        base.write_json(base.CONFIG, config(accounts={"a": {"tool": "claude"}}, contexts={}))
+        base.write_json(base.CACHE, {"_at": time.time()})
+        rc = shlex.quote(str(self.rc))
+        env = dict(os.environ, LIMITHOP_PYTHON=sys.executable)
+        env.pop("LIMITHOP_SHELL", None)
+        doctor = "%s doctor; :" % self.command  # The ":" keeps a shell from replacing itself with the last command.
+        for shell in (["bash", "--norc", "--noprofile", "-c"], ["zsh", "-f", "-c"]):
+            if not shutil.which(shell[0]):
+                continue
+            nested = "%s -c %s; :" % (" ".join(shell[:-1]), shlex.quote(doctor))
+            for script, active in ((". %s; %s" % (rc, doctor), True), (doctor, False), (". %s; %s" % (rc, nested), False),
+                                   (". %s; limithop doctor; :" % rc, True),
+                                   # A function in a pipeline or a substitution runs in a copy of the shell.
+                                   (". %s; limithop doctor | cat; :" % rc, True), (". %s; x=$(limithop doctor); echo \"$x\"" % rc, True),
+                                   (". %s; %s -c %s; :" % (rc, " ".join(shell[:-1]), shlex.quote("%s doctor | cat; :" % self.command)), False)):
+                with self.subTest(shell=shell[0], script=script):
+                    r = subprocess.run([*shell, script], capture_output=True, text=True, timeout=120, env=env, cwd=str(self.HOME))
+                    line = next(l for l in r.stdout.splitlines() if "shell line" in l)
+                    self.assertEqual("not active in this terminal" in line, not active, line)
+                    self.assertTrue(line.startswith("ok" if active else "note"), line)
+
+    def test_the_marker_does_not_reach_the_tools(self):
+        with mock.patch.dict(os.environ, LIMITHOP_SHELL="1"):
+            for t in REGISTRY.values():
+                self.assertNotIn("LIMITHOP_SHELL", t.env({"tool": t.name}))
+                self.assertNotIn("LIMITHOP_SHELL", t.clean_env({"tool": t.name}))
+
+    def test_every_word_of_these_shells_is_refused(self):
+        for shell, script in (("bash", "compgen -b; compgen -k"), ("zsh", "print -l ${(k)builtins} $reswords")):
+            if shutil.which(shell):
+                words = subprocess.run([shell, "-f" if shell == "zsh" else "--norc", "-c", script], capture_output=True, text=True, timeout=60).stdout.split()
+                usable = {w for w in words if w.replace("-", "").replace("_", "").isalnum()}
+                self.assertEqual(usable - shellrc.WORDS, set(), shell)
+
+
 class Menubar(Base):
     def title(self):
         buf = io.StringIO()
@@ -473,6 +1252,320 @@ class Menubar(Base):
         self.assertIn("40", self.title().split("|")[0])
         self.assertIn("templateImage", self.title())
         self.assertRaises(base.ConfigError, settings.change, "menubar", "x")
+
+
+class LimitSamples(Base):
+    """What the three tools may say at a limit, and near one, through the paths a real one takes.
+
+    "docs" marks wording of the Claude Code documentation (code.claude.com/docs/en/errors and /hooks). Everything
+    else is invented: for Codex and agy from the field names tools.py reads, so those samples show what limithop does
+    with them, not that the tool sends them.
+    """
+
+    # (source, error, text, blocked scope: None, "*" or a model)
+    CLAUDE = [
+        ("docs", "rate_limit", "You've hit your session limit · resets 3:45pm", "*"),
+        ("docs", "rate_limit", "You've hit your weekly limit · resets Mon 12:00am", "*"),
+        ("docs", "rate_limit", "You've hit your Opus limit · resets 3:45pm", "opus"),
+        ("docs", "rate_limit", "You've hit your Sonnet limit · resets 3:45pm", "sonnet"),
+        ("docs", "rate_limit", "You've hit your monthly spend limit · raise it at <url>", "*"),
+        ("docs", "rate_limit", "You've hit your individual spend limit · ask your admin for a higher limit", "*"),
+        ("docs", "rate_limit", "You've hit your org's monthly spend limit · visit <url> to raise it", "*"),
+        ("docs", "rate_limit", "You've hit your team's shared budget · ask your admin to raise it at <url>", "*"),
+        ("docs", "rate_limit", "spend limit reached · resets Dec 1", "*"),
+        ("docs", "billing_error", "Credit balance is too low", "*"),
+        ("docs", "rate_limit", "Out of usage credits · waiting for auto-reload", "*"),
+        ("docs", "rate_limit", "Fable limit reached · continuing on Fable 5.1 uses usage credits, and the prompt to confirm "
+                               "went unanswered · nothing was sent · ...", "fable"),
+        ("docs", "rate_limit", "API Error: Server is temporarily limiting requests (not your usage limit)", None),
+        ("docs", "rate_limit", "API Error: Request rejected (429) · this may be a temporary capacity issue. ...", None),
+        ("docs", "rate_limit", "API Error: Rate limit reached", None),  # The example of the hook, a 429.
+        ("docs", "server_error", "API Error: Repeated 529 Overloaded errors. The API is at capacity ...", None),
+        ("docs", "server_error", "API Error: 500 Internal server error. ...", None),
+        ("docs", "server_error", "Request timed out", None),
+        ("docs", "authentication_failed", "Not logged in · Please run /login", None),
+        ("docs", "authentication_failed", "Login expired · Please run /login", None),
+        ("docs", "unknown", "Unable to connect to API. Check your internet connection", None),
+        ("docs", "invalid_request", "API Error: Usage credits required for 1M context · ...", None),
+        ("invented", "rate_limit", "You've hit your 5-hour limit · resets 3pm", "*"),
+        ("invented", "rate_limit", "5-hour limit reached, resets 3pm", "*"),
+        ("invented", "rate_limit", "usage limit reached (sample)", "*"),
+        ("invented", "rate_limit", "You've hit your limit (sample), resets 3pm", "*"),
+        ("invented", "rate_limit", "You've hit your limit (sample), upgrade to keep using Claude", "*"),
+        ("invented", "rate_limit", "You've hit your Fable 5 limit · resets 3pm", "fable"),
+        ("invented", "rate_limit", "Weekly token limit reached", "*"),
+        ("invented", "rate_limit", "Daily token limit reached, resets 9am", "*"),
+        ("invented", "rate_limit", "Token limit reached · resets 9am", "*"),
+        ("invented", "rate_limit", "Weekly rate limit reached", "*"),
+        ("invented", "rate_limit", "Rate limit reached, retry in 12s", None),
+        ("invented", "rate_limit", "Rate limit reached. Please retry after 2 minutes.", None),
+        ("invented", "rate_limit", "usage limit reached (sample), retry in 90 seconds", None),
+        ("invented", "rate_limit", "usage limit reached (sample), retry in 3600s", "*"),
+        ("invented", "rate_limit", "usage limit reached (sample), retry in 86400 seconds", "*"),
+        ("invented", "rate_limit", "Usage limit: 50 requests per minute", None),
+        ("invented", "rate_limit", "You've hit your weekly limit, retry in 30s", "*"),
+        ("invented", "rate_limit", "API Error: 429 Too Many Requests", None),
+        ("invented", "server_error", "I stopped: the usage limit was reached.", None),
+        ("invented", "rate_limit", "", None),
+        ("invented", None, "You've hit your weekly limit", None),
+        ("invented", "rate_limit", "사용 한도에 도달했습니다", None),  # Other languages are not recognised.
+    ]
+
+    def fresh(self, account="a", tool="claude", **levels):
+        for f in (base.STATE_DIR / "blocked.json", base.RUNS / "t/request.json", base.RUNS / "t/session.json"):
+            if f.exists():
+                f.unlink()
+        put_usage(**(levels or {"a": (40, 50), "codex": 5, "agy": 5}))
+        self.patch(hook, "notify", lambda *a: None)
+        self.patch(supervisor, "notify", lambda *a: None)
+        return self.supervise(account, tool)
+
+    def blocked(self):
+        return sorted(k.split("|")[1] for k in base.read_json(base.STATE_DIR / "blocked.json", {}) or {})
+
+    def stop_failure(self, error, text, model="claude-fable-5-2", **more):
+        d = self.fresh()
+        payload = {"hook_event_name": "StopFailure", "session_id": "s1", "cwd": str(WORK), "transcript_path": transcript(model),
+                   "error": error, "last_assistant_message": text}
+        hook.handle("claude", dict(payload, **more))
+        return self.blocked(), base.read_json(d / "request.json")
+
+    def check(self, scope, blocked, request):
+        self.assertEqual(blocked, [scope] if scope else [])
+        self.assertEqual(request is not None, scope is not None)  # A hop follows a limit, and nothing else.
+
+    def test_claude_samples(self):
+        for source, error, text, scope in self.CLAUDE:
+            with self.subTest(source=source, error=error, text=text):
+                model = "claude-%s-5" % scope if scope in ("opus", "sonnet") else "claude-fable-5-2"
+                more = {"error_details": "429 Too Many Requests"} if text == "API Error: Rate limit reached" else {}
+                self.check(scope, *self.stop_failure(error, text, model, **more))
+
+    def test_model_limit_hops_to_another_model_and_a_full_one_to_another_tool(self):
+        for text, option in (("You've hit your Fable limit", ("model", "a")), ("You've hit your weekly limit", ("tool", "codex")),
+                             ("You've hit your 5-hour limit", ("tool", "codex"))):
+            request = self.stop_failure("rate_limit", text)[1]
+            self.assertEqual((request["option"]["kind"], request["option"]["account"]), option, text)
+
+    def test_limit_of_a_model_is_scoped_even_if_the_last_answer_came_from_another(self):
+        self.assertEqual(self.stop_failure("rate_limit", "You've hit your Fable limit", "claude-opus-5-5")[0], ["fable"])
+
+    def test_hop_after_a_model_limit_is_chosen_for_that_model(self):
+        # The last answer came from Opus, the limit is Fable's: Opus on the same account is the next stop.
+        request = self.stop_failure("rate_limit", "You've hit your Fable limit", "claude-opus-5-5")[1]
+        self.assertEqual((request["option"]["kind"], request["option"]["model"]), ("model", "opus"))
+
+    def test_limit_of_a_window_does_not_become_a_model_when_the_model_is_unknown(self):
+        for word in ("5-hour", "monthly", "daily"):
+            self.fresh()
+            core.mark_blocked("a", "", "You've hit your %s limit" % word)
+            self.assertTrue(core.is_blocked("a"), word)
+
+    def test_nested_and_unattended_agents_do_not_move_the_session(self):
+        self.check(None, *self.stop_failure("rate_limit", "You've hit your weekly limit", agent_id="sub-1"))
+
+    def test_same_limit_reported_twice_asks_once(self):
+        first = self.stop_failure("rate_limit", "You've hit your weekly limit")[1]
+        hook.handle("claude", {"hook_event_name": "StopFailure", "session_id": "s1", "cwd": str(WORK), "transcript_path": transcript(),
+                               "error": "rate_limit", "last_assistant_message": "You've hit your weekly limit"})
+        self.assertEqual((base.read_json(base.RUNS / "t/request.json"), self.blocked()), (first, ["*"]))
+
+    def test_talking_about_a_limit_is_not_one(self):
+        self.fresh()
+        self.prompt("why does it say usage limit reached? You've hit your weekly limit")
+        hook.handle("claude", {"hook_event_name": "SessionStart", "source": "resume", "session_id": "s1", "cwd": str(WORK),
+                               "transcript_path": transcript()})
+        self.assertEqual(self.blocked(), [])
+
+    def test_malformed_error_text_still_counts(self):
+        self.check("*", *self.stop_failure("rate_limit", {"message": "You've hit your weekly limit"}))
+
+    def looked_up(self, account, *levels):
+        """One usage lookup of every account, with these (overall, Fable) levels for `account`."""
+        for n, t in REGISTRY.items():
+            rows = lambda acc, n=n: [{"name": "week", "used": levels[0], "resets": "", "kind": "main"}] + (
+                [{"name": "Fable", "used": levels[1], "resets": "", "kind": "model"}] if len(levels) > 1 else [])
+            self.patch(t, "usage", rows if account in (n, "a") else lambda acc: [])
+        core.refresh(self.cfg)
+
+    def test_block_is_lifted_when_a_lookup_shows_the_reset(self):
+        for text, before, after in (("You've hit your Fable limit", (40, 100), (40, 0)), ("You've hit your weekly limit", (100, 50), (0, 0))):
+            self.stop_failure("rate_limit", text)
+            self.looked_up("a", *before)
+            self.assertTrue(core.is_blocked("a", "claude-fable-5-2"), text)
+            self.looked_up("a", *after)
+            self.assertEqual(self.blocked(), [], text)
+
+    def test_block_ends_after_an_hour_without_a_lookup(self):
+        self.stop_failure("billing_error", "Credit balance is too low")
+        later = time.time() + core.BLOCK_FOR + 1
+        with mock.patch.object(time, "time", lambda: later):
+            self.assertFalse(core.is_blocked("a"))
+
+    # Codex: the last rate_limits of the rollout. All samples are invented.
+    PAST, AHEAD = 1_000_000_000, 4_000_000_000
+
+    @staticmethod
+    def window(used, resets_at=4_000_000_000):
+        return {"used_percent": used, "resets_at": resets_at}
+
+    def rates(self, **over):
+        return {"type": "token_count", "rate_limits": dict({
+            "limit_id": "codex", "primary": self.window(10.0), "secondary": None, "rate_limit_reached_type": None}, **over)}
+
+    def codex(self, *events):
+        d = self.fresh("codex", "codex", a=(40, 50), codex=60, agy=5)
+        rollout = d / "rollout.jsonl"
+        rollout.write_text("\n".join(json.dumps({"type": "event_msg", "payload": e}) for e in (
+            {"type": "task_started"}, *events, {"type": "task_complete"})))
+        base.write_json(d / "session.json", {"launch": 1, "sid": "s1", "transcript": str(rollout), "cwd": str(WORK), "mode": ""})
+        request = supervisor._limit_seen(self.cfg, d, base.read_json(d / "run.json"))
+        return self.blocked(), request
+
+    def test_codex_samples(self):
+        w, other = self.window, {"limit_id": "codex_other", "primary": self.window(100.0)}
+        samples = [
+            ("5-hour window full", "*", [self.rates(primary=w(100.0))]),
+            ("weekly window full", "*", [self.rates(secondary=w(100.0))]),
+            ("both windows full", "*", [self.rates(primary=w(100.0), secondary=w(100.0))]),
+            ("reached type set", "*", [self.rates(rate_limit_reached_type="primary")]),
+            ("99.6 percent", None, [self.rates(primary=w(99.6))]),
+            ("extra bucket full, main fine", None, [self.rates(), self.rates(**other)]),
+            ("extra bucket after a full main one", "*", [self.rates(primary=w(100.0)), self.rates(**dict(other, primary=w(1.0)))]),
+            ("window already reset", None, [self.rates(primary=w(100.0, self.PAST))]),
+            ("reached type, window already reset", None, [self.rates(primary=w(100.0, self.PAST), rate_limit_reached_type="primary")]),
+            ("one window reset, the other full", "*", [self.rates(primary=w(100.0, self.PAST), secondary=w(100.0))]),
+            ("no reset time", "*", [self.rates(primary={"used_percent": 100.0})]),
+            ("used_percent null next to a full window", "*", [self.rates(primary={"used_percent": None}, secondary=w(100.0))]),
+            ("window of another type", None, [self.rates(primary="full")]),
+            ("rate_limits of another type", None, [{"type": "token_count", "rate_limits": "full"}]),
+            ("record without rate_limits after a full one", "*", [self.rates(primary=w(100.0)), {"type": "token_count", "rate_limits": None}]),
+            ("an event that talks about it", None, [{"type": "task_complete", "message": "usage limit reached"}]),
+        ]
+        for name, scope, events in samples:
+            with self.subTest(name):
+                self.check(scope, *self.codex(*events))
+
+    def test_codex_block_is_lifted_after_the_reset(self):
+        self.codex(self.rates(primary=self.window(100.0)))
+        self.looked_up("codex", 100)
+        self.looked_up("codex", 0)
+        self.assertEqual(self.blocked(), [])
+
+    def test_codex_limit_record_quoted_in_a_message_is_not_one(self):
+        d = self.fresh("codex", "codex")
+        rollout = d / "rollout.jsonl"
+        quoted = json.dumps({"type": "event_msg", "payload": self.rates(primary=self.window(100.0))})
+        rollout.write_text(json.dumps({"type": "response_item", "payload": {
+            "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": quoted}]}}))
+        self.assertFalse(REGISTRY["codex"].limit_reached(str(rollout)))
+
+    def test_codex_limit_seen_by_the_stop_hook_and_the_poll_asks_once(self):
+        self.codex(self.rates(primary=self.window(100.0)))
+        d, rollout = base.RUNS / "t", base.RUNS / "t/rollout.jsonl"
+        hook.handle("codex", {"hook_event_name": "Stop", "session_id": "s1", "cwd": str(WORK), "transcript_path": str(rollout)})
+        self.assertEqual(base.read_json(d / "request.json")["option"]["account"], "agy")
+        run = base.read_json(d / "run.json")
+        self.assertIsNotNone(supervisor._limit_seen(self.cfg, d, run))
+        self.assertIsNone(supervisor._limit_seen(self.cfg, d, run))
+
+    def test_resumed_claude_session_that_ended_at_a_limit_is_not_blocked_again(self):
+        self.fresh()
+        path = Path(transcript())
+        with path.open("a") as f:
+            f.write("\n" + json.dumps({"type": "assistant", "isApiErrorMessage": True, "message": {
+                "model": "<none>", "content": [{"type": "text", "text": "You've hit your weekly limit · resets Mon 12:00am"}]}}))
+        for event in ({"hook_event_name": "SessionStart", "source": "resume"}, {"hook_event_name": "UserPromptSubmit", "prompt": "go on"}):
+            hook.handle("claude", dict(event, session_id="s1", cwd=str(WORK), transcript_path=str(path)))
+        self.assertEqual((self.blocked(), base.read_json(base.RUNS / "t/request.json")), ([], None))
+
+    # agy: every text is invented.
+    AGY = [
+        ("RESOURCE_EXHAUSTED (code 429): quota reached (sample)", True),
+        ("sample text: quota exhausted", True),
+        ("usage limit reached; context limit reached", True),
+        ({"code": 429, "status": "RESOURCE_EXHAUSTED"}, True),
+        ("429 Too Many Requests", False),
+        ("Rate limit reached", False),
+        ("503 UNAVAILABLE: the model is overloaded", False),
+        ("context limit reached", False),
+        ("output token limit reached", False),
+        ("maximum tool call limit reached", False),
+        ("Server is temporarily limiting requests (not your usage limit)", False),
+        ("", False),
+        ("RESOURCE_EXHAUSTED: per-minute quota, retry in 7s", False),
+        ("RESOURCE_EXHAUSTED: Please retry in 37.5s.", False),
+        ("Quota exhausted, retry in 1m30s", False),
+        ("RESOURCE_EXHAUSTED: per minute limit", False),
+        ("RESOURCE_EXHAUSTED: daily limit reached, retry in 40s", True),
+        ("5-hour limit reached, retry in 2 minutes", True),
+        ("quota reached, retry in 90 minutes", True),
+        ("quota reached, retry in 3h", True),
+        ("Weekly token limit reached", True),
+        ("monthly tokens limit reached", True),
+        ("5-hour token limit reached", True),
+        ("Token limit reached, resets 9am", True),
+    ]
+
+    def agy_stop(self, error, **more):
+        d = self.fresh("agy", "agy")
+        hook.handle("agy", dict({"hookEventName": "Stop", "conversationId": "s1", "rootConversationId": "s1", "workspacePaths": [str(WORK)],
+                                 "transcriptPath": str(d / "none.jsonl"), "terminationReason": "ERROR", "error": error}, **more))
+        return self.blocked(), base.read_json(d / "request.json")
+
+    def test_agy_samples(self):
+        for error, limit in self.AGY:
+            with self.subTest(error=error):
+                self.check("*" if limit else None, *self.agy_stop(error))
+
+    def test_agy_other_endings_and_nested_conversations(self):
+        self.check(None, *self.agy_stop("quota reached", terminationReason="DONE"))
+        self.check(None, *self.agy_stop("quota reached", conversationId="s2"))
+
+
+class SharedServer(Base):
+    def helps(self, **kw):
+        run = mock.Mock(**kw)
+        self.patch(subprocess, "run", run)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            return REGISTRY["agy"].supervised_args(), run, out.getvalue()
+
+    def printed(self, stderr):
+        return {"return_value": subprocess.CompletedProcess([], 0, stdout="", stderr=stderr)}
+
+    def test_agy_is_kept_out_of_its_shared_server(self):
+        self.assertEqual(self.helps(**self.printed("  --no-server  Run without one"))[0], ["--no-server"])
+
+    def test_older_agy_without_the_flag_gets_no_argument(self):
+        self.assertEqual(self.helps(**self.printed("  --sandbox  Run in a sandbox"))[::2], ([], ""))
+
+    def test_agy_help_that_does_not_answer_is_reported(self):
+        more, run, out = self.helps(side_effect=subprocess.TimeoutExpired("agy", 30))
+        self.assertEqual((more, run.call_args[1]["timeout"]), ([], 30))
+        self.assertIn("Could not check agy", out)
+
+    def test_no_server_is_kept_and_server_is_not(self):
+        self.assertEqual(REGISTRY["agy"].carry(["--no-server"]), ["--no-server"])
+        self.assertIsNone(REGISTRY["agy"].carry(["--server"]))
+
+    def test_a_longer_flag_is_not_taken_for_it(self):
+        self.assertEqual(self.helps(**self.printed("  --no-server-log  Where the server logs"))[0], [])
+        self.assertEqual(self.helps(**self.printed("Use --no-server, or attach."))[0], ["--no-server"])
+
+    def test_what_asks_for_the_shared_server(self):
+        asks = REGISTRY["agy"].wants_server
+        for arg in ("--server", "-server", "--server=true", "--no-server=false", "-no-server=0"):
+            self.assertEqual(asks(["--sandbox", arg]), arg)
+        for args in (["--no-server"], ["-no-server"], ["--no-server=true"], ["--server=false"], ["--", "--server"], ["server"]):
+            self.assertEqual(asks(args), "", args)
+
+    def test_one_dash_spelling_is_kept_like_two(self):
+        self.assertEqual(REGISTRY["agy"].carry(["-no-server"]), ["-no-server"])
+        self.assertIsNone(REGISTRY["agy"].carry(["-server"]))
+
+    def test_maintenance_commands_are_not_supervised(self):
+        for tool, command in (("agy", "server"), ("agy", "agentview"), ("codex", "migrate-rollouts"), ("codex", "migrate-nfs-db")):
+            self.assertFalse(REGISTRY[tool].interactive([command]), command)
 
 
 class Mcp(Base):
@@ -532,7 +1625,7 @@ class Mcp(Base):
         base.write_json(d / "session.json", dict(base.read_json(d / "session.json"), mode="plan"))
         self.assertIn("tighter permissions", self.call("hop"))
         shutil.rmtree(d)
-        self.assertIn("not started through limithop", self.call("hop"))
+        self.assertIn("not started through limithop, or cannot be matched", self.call("hop"))
 
     def test_contexts_stay_apart(self):
         self.session()
@@ -549,52 +1642,207 @@ class Mcp(Base):
         self.assertIn("No such session", self.call("handoff", session="../../x"))
 
 
+# One stand-in for all three tools. It takes its tool from its file name. FAKE_START names the tool the run starts in
+# (default claude) and FAKE_DO what happens there. Any other launch is the target of a hop: it just ends.
 FAKE = r'''#!%(py)s
 import json, os, subprocess, sys, time
-name = os.path.basename(sys.argv[0])
-if sys.argv[1:] == ["--help"]:
-    print("--no-daemon"); sys.exit(0)
-open(%(log)r, "a").write(json.dumps([name] + sys.argv[1:]) + "\n")
-def hook(**kw):
-    kw.update(session_id="s1", cwd=os.getcwd(), transcript_path=%(tr)r)
-    return subprocess.run([%(exe)r, "hook", name], input=json.dumps(kw), capture_output=True, text=True).stdout
-if name == "claude" and "--resume" not in sys.argv:
-    hook(hook_event_name="SessionStart", source="startup")
-    if os.environ.get("FAKE_MCP"):  # The user asks for a hop in the chat. Like Codex, do not pass LIMITHOP_RUN on.
-        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "hop", "arguments": {"to": os.environ["FAKE_MCP"], "next": "finish it"}}}
-        env = {k: v for k, v in os.environ.items() if k != "LIMITHOP_RUN"}
-        print("MCP", subprocess.run([%(exe)r, "mcp"], input=json.dumps(call) + "\n", env=env, capture_output=True, text=True).stdout)
-        time.sleep(1.5); print("STILL HERE", flush=True)  # nothing may happen before the answer ends
-        hook(hook_event_name="Stop")
-        time.sleep(30); sys.exit(9)
-    print("OUT", hook(hook_event_name="UserPromptSubmit", prompt="-next 'task'"), flush=True)
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+start, do = os.environ.get("FAKE_START", "claude"), os.environ.get("FAKE_DO", "")
+if args == ["--help"]:
+    if name == "codex":
+        print("--no-daemon")
+    elif name == "agy":
+        print("  --no-server  Run without a shared server", file=sys.stderr)  # agy prints its help there.
+    sys.exit(0)
+open(%(log)r, "a").write(json.dumps([name] + args) + "\n")
+first = len(open(%(log)r).readlines()) == 1
+# Without its flag, agy leaves hooks and MCP servers to a shared server. FAKE_SHARED does that to either tool.
+shared = os.environ.get("FAKE_SHARED") or name == "agy" and "--no-server" not in args
+
+def as_tool(cmd, depth=1, **kw):
+    # A tool runs hooks and MCP servers as its own children, and limithop tells tools apart by the program name in
+    # the process list. A script shows up as Python, so start them through a shell that carries the tool's name.
+    for _ in range(depth):
+        cmd = [os.path.join(%(shells)r, name), "-c", '"$@"; exit $?', name] + cmd
+    if not shared:
+        return subprocess.run(cmd, capture_output=True, text=True, **kw).stdout
+    read, write = os.pipe()  # As from a server that was not started by this process: its parent is gone first.
+    if os.fork() == 0:
+        parent = os.getpid()
+        if os.fork():
+            os._exit(0)
+        while os.getppid() == parent:
+            time.sleep(0.01)
+        os.write(write, subprocess.run(cmd, capture_output=True, text=True, **kw).stdout.encode())
+        os._exit(0)
+    os.close(write)
+    os.wait()
+    with os.fdopen(read) as f:
+        return f.read()
+
+# What each tool sends to its hooks, and where it keeps the conversation.
+ROLLOUT = os.path.expanduser("~/.codex/sessions/2026/01/01/rollout-2026-01-01-s1.jsonl")
+STEPS = "~/.gemini/antigravity-cli/brain/s1/transcript.jsonl"  # agy reports it with the ~.
+MODEL = {"claude": "claude-fable-5-2", "codex": "gpt-6-codex", "agy": "Gemini 3.1 Pro"}[name]
+
+def hook(event, depth=1, **kw):
+    if name == "agy":
+        kw.update(hookEventName=event, conversationId="s1", rootConversationId="s1", workspacePaths=[os.getcwd()],
+                  transcriptPath=STEPS, modelName=MODEL)
+    else:
+        kw.update(hook_event_name=event, session_id="s1", cwd=os.getcwd(), transcript_path=%(tr)r if name == "claude" else ROLLOUT)
+        if name == "codex":
+            kw.update(model=MODEL, permission_mode="default")
+    return as_tool([%(exe)r, "hook", name], depth, input=json.dumps(kw))
+
+def submit(text, depth=1):
+    "The user sends a prompt. True if the hook's answer stops the tool from working on it."
+    if name == "agy":
+        out = hook("PreInvocation", depth, lastUserInput="<USER_REQUEST>\n%%s\n</USER_REQUEST>" %% text, invocationNum=0)
+    else:
+        out = hook("UserPromptSubmit", depth, prompt=text)
+    print("OUT", out, flush=True)
+    d = json.loads(out or "{}")
+    return d.get("terminationBehavior") == "terminate" if name == "agy" else d.get("decision") == "block"
+
+def append(path, *records):
+    path = os.path.expanduser(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in records))
+
+def new_conversation():
+    if name == "agy":
+        path, records = STEPS, [{"type": "USER_INPUT", "content": "<USER_REQUEST>\nadd the export button\n</USER_REQUEST>"},
+                                {"type": "PLANNER_RESPONSE", "model": MODEL, "content": "export half done"}]
+    else:
+        msg = lambda role, kind, text: {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+        path, records = ROLLOUT, [{"type": "session_meta", "payload": {"id": "s1", "cwd": os.getcwd(), "source": "cli"}},
+                                  {"type": "turn_context", "payload": {"model": MODEL}},
+                                  msg("user", "input_text", "add the export button"), msg("assistant", "output_text", "export half done")]
+    if os.path.exists(os.path.expanduser(path)):
+        os.remove(os.path.expanduser(path))
+    append(path, *records)
+
+def mcp_hop(to, depth=1):
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "hop", "arguments": {"to": to, "next": "finish it"}}}
+    env = dict(os.environ)
+    if not os.environ.get("FAKE_MCP_ENV"):  # Codex does not pass its environment on to MCP servers.
+        env = {k: v for k, v in env.items() if k in ("HOME", "PATH") or k.startswith("LIMITHOP_") and k != "LIMITHOP_RUN"}
+    out = as_tool([%(exe)r, "mcp"], depth, input=json.dumps(call) + "\n", env=env)
+    print("MCP", out, flush=True)
+    return not json.loads(out)["result"]["isError"]
+
+def wait_to_be_ended():
     time.sleep(30); sys.exit(9)
-if name == "claude":
-    hook(hook_event_name="SessionStart", source="resume")
-    if "--model" in sys.argv and "block" in hook(hook_event_name="UserPromptSubmit", prompt=sys.argv[-1]):
-        time.sleep(30); sys.exit(9)  # blocked again after a model switch would loop forever
-if name == "claude" and os.environ.get("FAKE_LIMIT"):
-    hook(hook_event_name="StopFailure", error="rate_limit", last_assistant_message="You've hit your weekly limit")
-    time.sleep(30); sys.exit(9)
+
+def hop_in_chat(to):
+    accepted = mcp_hop(to)
+    time.sleep(1.5); print("STILL HERE", flush=True)  # nothing may happen before the answer ends
+    hook("Stop")
+    if accepted:
+        wait_to_be_ended()
+    time.sleep(2); sys.exit(0)  # long enough for the supervisor to act, if it wrongly would
+
+def codex_or_agy_session():
+    new_conversation()
+    hook("SessionStart", source="startup")
+    if os.environ.get("FAKE_MCP"):
+        hop_in_chat(os.environ["FAKE_MCP"])
+    if do == "limit":
+        if submit("-next 'task'"):
+            sys.exit(8)
+        if name == "agy":
+            hook("Stop", terminationReason="ERROR", error="RESOURCE_EXHAUSTED: quota reached.")
+        else:  # Codex calls no hook for this: it is only in the rollout file.
+            full = {"limit_id": "codex", "primary": {"used_percent": 100.0}, "secondary": None}
+            append(ROLLOUT, *[{"type": "event_msg", "payload": p} for p in (
+                {"type": "task_started"}, {"type": "token_count", "rate_limits": full}, {"type": "task_complete"})])
+        wait_to_be_ended()
+    if do == "nested":  # A second copy of this tool, started by a command inside the session.
+        submit("from the inner session", depth=2)
+        mcp_hop("a", depth=2)
+        hook("Stop", depth=2)
+        time.sleep(2); print("OUTER STAYS", flush=True); sys.exit(0)
+    if submit("-next 'task'"):
+        wait_to_be_ended()
+    if os.environ.get("FAKE_SHARED"):
+        mcp_hop("a")
+        hook("Stop")
+        time.sleep(2); print("STILL THE SAME SESSION", flush=True); sys.exit(0)
+
+if name == start != "claude":
+    if first:
+        codex_or_agy_session()
+    elif "resume" in args or "--conversation" in args:
+        hook("SessionStart", source="resume")
+        prompts = [a.split("=", 1)[1] for a in args if a.startswith("--prompt-interactive=")]
+        if name == "codex" and "--" in args:
+            prompts = args[args.index("--") + 2:]  # after the session id
+        if prompts and submit(prompts[0]):
+            wait_to_be_ended()  # blocked again after coming back would leave the user stuck
+if name == start == "claude" and "--resume" not in args:
+    hook("SessionStart", source="startup")
+    if os.environ.get("FAKE_MCP"):
+        hop_in_chat(os.environ["FAKE_MCP"])
+    submit("-next 'task'")
+    wait_to_be_ended()
+if name == start == "claude":
+    hook("SessionStart", source="resume")
+    if "--model" in args and submit(args[-1]):
+        wait_to_be_ended()  # blocked again after a model switch would loop forever
+    if os.environ.get("FAKE_LIMIT"):
+        hook("StopFailure", error="rate_limit", last_assistant_message="You've hit your weekly limit")
+        wait_to_be_ended()
+if name == "claude" and start != "claude" and do.startswith("come back"):  # Claude fills up in turn.
+    path = os.path.join(os.environ["LIMITHOP_STATE_DIR"], "usage.json")
+    cache = json.load(open(path))
+    cache["a"]["rows"][0]["used"] = 95
+    if do == "come back":  # The first tool's account has room again, otherwise it stays full.
+        cache[start]["rows"][0]["used"] = 5
+    json.dump(cache, open(path, "w"))
+    hook("SessionStart", source="startup")
+    if submit("and now the tests"):
+        wait_to_be_ended()
 print("LAST", flush=True); sys.exit(int(os.environ.get("FAKE_" + name.upper(), "0")))
 '''
 
 
-class EndToEnd(Base):
-    def drive(self, keys=b"", args=(), missing=(), **env):
+def stand_in(log):
+    """(stand-in script, folder of shells named like the tools), made once: macOS is slow to start a new executable."""
+    script, shells = TMP / "standin", TMP / "shells"
+    if not script.exists():
+        shells.mkdir(exist_ok=True)
+        for n in ("claude", "codex", "agy"):
+            (shells / n).symlink_to("/bin/bash")
+        fresh_executable(script, FAKE % {"py": sys.executable, "log": str(log), "tr": transcript(), "exe": str(ROOT / "bin/limithop"),
+                                         "shells": str(shells)})
+    return script, shells
+
+
+class Driven(Base):
+    """limithop run in a terminal of its own, with stand-ins for claude, codex and agy first on PATH."""
+
+    def drive(self, keys=b"", args=(), missing=(), account="a", **env):
         bindir, log = TMP / "bin", TMP / "log"
+        standin, shells = stand_in(log)
+        transcript()  # The claude stand-in reports this file.
+        for left in (".codex/sessions", ".gemini/antigravity-cli/brain"):  # Or later tests would list them as sessions.
+            self.addCleanup(shutil.rmtree, TMP / "home" / left, ignore_errors=True)
         shutil.rmtree(bindir, ignore_errors=True)
         bindir.mkdir()
         log.write_text("")
-        for n in ("claude", "codex"):
-            fresh_executable(bindir / n, FAKE % {"py": sys.executable, "log": str(log), "tr": transcript(), "exe": str(ROOT / "bin/limithop")})
+        for n in ("claude", "codex", "agy"):  # All three, so that no installed tool is ever started.
+            (bindir / n).symlink_to(standin)
         for n in missing:  # Looks present but cannot run.
+            (bindir / n).unlink()
             (bindir / n).write_bytes(b"\x7fELF broken")
+            (bindir / n).chmod(0o755)
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(WORK)
             os.environ.update(env, PATH=str(bindir) + ":/usr/bin:/bin", LIMITHOP_PYTHON=sys.executable)
-            os.execv(str(ROOT / "bin/limithop"), ["limithop", "run", "a", "--", *args])
+            os.execv(str(ROOT / "bin/limithop"), ["limithop", "run", account, "--", *args])
         out, end, sent = b"", time.time() + 25, False
         while time.time() < end:
             if select.select([fd], [], [], 0.2)[0]:
@@ -620,6 +1868,7 @@ class EndToEnd(Base):
         code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
         return code, out.decode("utf-8", "replace"), [json.loads(x) for x in log.read_text().splitlines()]
 
+class EndToEnd(Driven):
     ASK = "-next 'task'"
     BACK = ["--resume", "s1", "--model", "claude-fable-5-2", "--", ASK]
 
@@ -663,6 +1912,163 @@ class EndToEnd(Base):
             self.assertEqual(log[-1][1:], self.BACK, out)
             self.assertIn("Returning to the original session", out)
             self.assertEqual(code, 0)
+
+
+class Elsewhere:
+    """A run that starts in Codex or in agy. TOOL is that tool, OTHER the other of the two, `a` the Claude account."""
+    TOOL = OTHER = ""
+
+    def setUp(self):
+        super().setUp()
+        self.auto("a", "codex", "agy")
+
+    def auto(self, *stops, **accounts):
+        c = config()
+        c["accounts"].update(accounts)
+        c["contexts"]["w"].update(accounts=list(c["accounts"]), auto=["model", *stops])
+        base.write_json(base.CONFIG, c)
+
+    def levels(self, claude=5, own=95, other=5):
+        put_usage(**{"a": claude, "b": 0, self.TOOL: own, self.OTHER: other})
+
+    def go(self, **kw):
+        return self.drive(account=self.TOOL, FAKE_START=self.TOOL, **kw)
+
+    def started(self, tool, prompt):
+        """The command that hands the work to another tool."""
+        return {"claude": ["claude", "--", prompt], "codex": ["codex", "--no-daemon", "--", prompt],
+                "agy": ["agy", "--no-server", "--prompt-interactive=" + prompt]}[tool]
+
+    def back(self, prompt=None, extra=(), model=True):
+        """The command that reopens the first session. agy is not given a model."""
+        if self.TOOL == "codex":
+            return ["codex", "resume", *(["-m", "gpt-6-codex"] if model else []), "--no-daemon", *extra, "--", "s1",
+                    *([prompt] if prompt else [])]
+        return ["agy", "--conversation", "s1", "--no-server", *extra, *(["--prompt-interactive=" + prompt] if prompt else [])]
+
+    def handed_over(self, log, tool, ask, out):
+        """The second launch is `tool`, with the memo of the first session and then what to do."""
+        self.assertEqual([x[0] for x in log], [self.TOOL, tool], out)
+        memo, = (base.STATE_DIR / "handoff/w").glob("*.md")
+        self.assertEqual(log[1], self.started(tool, supervisor.handoff_prompt(memo, ask)), out)
+        text = memo.read_text(encoding="utf-8")
+        for part in ("Previous tool: " + self.TOOL, "add the export button", "export half done"):
+            self.assertIn(part, text)
+
+    def test_threshold_moves_the_prompt_to_claude(self):
+        self.levels()
+        code, out, log = self.go()
+        self.handed_over(log, "claude", self.ASK, out)
+        self.assertEqual(code, 0)
+        self.assertEqual(list(base.RUNS.glob("*")), [])
+
+    def test_threshold_moves_the_prompt_to_the_other_tool(self):
+        self.levels(claude=95)
+        code, out, log = self.go()
+        self.handed_over(log, self.OTHER, self.ASK, out)
+
+    def test_hop_asked_in_chat_starts_after_the_answer(self):
+        # agy may or may not pass its environment to MCP servers; the run is found either way.
+        for env in ({}, {"FAKE_MCP_ENV": "1"})[:2 if self.TOOL == "agy" else 1]:
+            self.levels(own=10)
+            shutil.rmtree(base.STATE_DIR / "handoff", ignore_errors=True)
+            code, out, log = self.go(FAKE_MCP=self.OTHER, **env)
+            self.handed_over(log, self.OTHER, "finish it", out)
+            self.assertIn("STILL HERE", out)
+
+    def test_cancelled_hop_from_chat_only_reopens_the_session(self):
+        self.levels(own=10)
+        code, out, log = self.go(FAKE_MCP="a", keys=b"n")
+        self.assertEqual(log[1:], [self.back()], out)
+
+    def test_limit_moves_on(self):
+        self.levels(own=10)
+        code, out, log = self.go(FAKE_DO="limit")
+        self.handed_over(log, "claude", "Continue the interrupted work.", out)
+
+    def test_cancel_returns_to_the_session_with_the_prompt(self):
+        kept = ["--sandbox", "workspace-write"] if self.TOOL == "codex" else ["--sandbox"]
+        self.levels()
+        code, out, log = self.go(keys=b"n", args=kept)
+        self.assertEqual(log[1:], [self.back(self.ASK, kept)], out)
+        self.assertIn(self.ASK, out)
+        self.assertEqual(code, 0)
+
+    def returns_with_the_prompt(self, **kw):
+        self.levels()
+        code, out, log = self.go(**kw)
+        self.assertEqual(log[-1], self.back(self.ASK), out)
+        self.assertIn("Returning to the original session", out)
+        self.assertEqual(code, 0)
+
+    def test_target_that_dies_at_start_returns_with_the_prompt(self):
+        self.returns_with_the_prompt(FAKE_CLAUDE="1")
+
+    def test_target_that_cannot_run_returns_with_the_prompt(self):
+        self.returns_with_the_prompt(missing=["claude"])
+
+    def test_nested_tool_cannot_move_the_session(self):
+        self.levels()
+        code, out, log = self.go(FAKE_DO="nested")
+        self.assertEqual([x[0] for x in log], [self.TOOL], out)
+        self.assertIn("not started through limithop, or cannot be matched", out)
+        self.assertIn("OUTER STAYS", out)
+
+    def test_hooks_outside_the_session_move_nothing(self):
+        self.levels()
+        code, out, log = self.go(FAKE_SHARED="1")
+        self.assertEqual((code, [x[0] for x in log]), (0, [self.TOOL]), out)
+        self.assertNotIn("Moving this prompt", out)  # The prompt is not stopped with a hop that will not come.
+        self.assertIn("not started through limithop, or cannot be matched", out)
+        self.assertIn("STILL THE SAME SESSION", out)
+
+    def test_second_account_of_the_same_service_is_never_used(self):
+        self.auto("second", second={"tool": self.TOOL, "dir": "~/second"})
+        self.levels()
+        put_usage(**{"a": 5, self.TOOL: 95, "second": 1})
+        code, out, log = self.go()
+        self.assertEqual([x[0] for x in log], [self.TOOL], out)
+        code, out, log = self.go(FAKE_MCP="second")
+        self.assertEqual((code, [x[0] for x in log]), (0, [self.TOOL]), out)
+        self.assertIn("No allowed stop has room", out)
+
+    def test_folder_that_allows_no_other_tool_keeps_the_prompt(self):
+        self.auto()
+        self.levels()  # Claude and the other tool have room.
+        code, out, log = self.go()
+        self.assertEqual([x[0] for x in log], [self.TOOL], out)
+        code, out, log = self.go(FAKE_MCP="a")
+        self.assertEqual((code, [x[0] for x in log]), (0, [self.TOOL]), out)
+        self.assertIn("No allowed stop has room", out)
+
+    def test_coming_back_uses_the_account_the_run_started_with(self):
+        self.auto("a", "second", second={"tool": self.TOOL, "dir": "~/second"})
+        for do, launches in (("come back", [self.TOOL, "claude", self.TOOL]), ("come back full", [self.TOOL, "claude"])):
+            put_usage(**{"a": 5, self.TOOL: 95, "second": 1})
+            code, out, log = self.go(FAKE_DO=do)
+            # The list names the second account of the first tool: the way back still leads to the first one, or nowhere.
+            self.assertEqual([x[0] for x in log], launches, out)
+
+
+class FromCodex(Elsewhere, Driven):
+    TOOL, OTHER = "codex", "agy"
+    ASK = "-next 'task'"
+
+
+class FromAgy(Elsewhere, Driven):
+    TOOL, OTHER = "agy", "codex"
+    ASK = "-next 'task'"
+
+    def test_no_server_given_by_the_user_is_passed_once(self):
+        self.levels()
+        code, out, log = self.go(keys=b"n", args=["--no-server"])
+        self.assertEqual(log, [["agy", "--no-server"], self.back(self.ASK)], out)
+
+    def test_server_asked_for_is_kept_and_nothing_hops(self):
+        self.levels()
+        code, out, log = self.go(args=["--server"])
+        self.assertEqual((code, log), (0, [["agy", "--server"]]), out)
+        self.assertIn("With --server, limithop cannot follow this session", out)
 
 
 class Tty(io.StringIO):
@@ -772,6 +2178,13 @@ class Supervisor(Base):
         self.patch(time, "sleep", lambda s: None)
         self.assertEqual(supervisor._watch(self.cfg, d, base.read_json(d / "run.json"), 123), (0, None))
 
+    def test_a_refusal_says_that_hopping_is_off_until_a_restart(self):
+        for request in (self.asks("gone"), self.asks("gone", asked=True)):
+            self.assertIn("off until you restart this session", " ".join(self.refused(request)))
+        why, stops = mcp._stops(self.cfg, (base.RUNS, {"declined": True}, {}))
+        self.assertIn("the config changed", why)
+        self.assertIn("the session uses a shared server", why)
+
     def test_target_of_the_same_tool_is_refused(self):
         self.write(auto=["model", "b"])
         self.assertTrue(self.refused(self.asks("b")))
@@ -872,6 +2285,41 @@ class Supervisor(Base):
         self.assertEqual((code, len(started)), (0, 2), out)
         self.assertEqual(started[1][-6:], self.BACK)
 
+    def agy_run(self, args=(), account_args=(), watches=((0, None),), account="agy"):
+        """(started commands, run.json at each start, output), with an agy that has --no-server."""
+        self.cfg["accounts"]["agy"]["args"] = list(account_args)
+        self.patch(REGISTRY["agy"], "supervised_args", lambda: ["--no-server"])
+        self.patch(supervisor, "notify", lambda *a: None)
+        seen = []
+        code, started, out = self.run_it(list(watches), lambda n, argv, env: seen.append(base.read_json(Path(env["LIMITHOP_RUN"]) / "run.json")),
+                                         account=account, args=list(args))
+        return started, seen, out
+
+    def test_server_in_the_account_arguments_turns_hopping_off(self):
+        started, seen, out = self.agy_run(account_args=["--server"])
+        self.assertNotIn("--no-server", started[0])
+        self.assertTrue(seen[0].get("declined"))
+        self.assertIn("With --server, limithop cannot follow this session", out)
+
+    def test_hop_into_an_account_that_uses_the_shared_server_says_so(self):
+        request = dict(self.REQUEST, option=dict(self.REQUEST["option"], account="agy"))
+        started, seen, out = self.agy_run(account_args=["--server"], watches=[(0, request), (0, None)], account="a")
+        self.assertNotIn("--no-server", started[1])
+        self.assertEqual([bool(x.get("declined")) for x in seen], [False, True])
+        self.assertIn("With --server, limithop cannot follow this session", out)
+
+    def test_run_that_cannot_hop_keeps_the_shared_server(self):
+        for args in (["--remote-control"], ["--no-server=false"]):
+            started, seen, out = self.agy_run(args)
+            self.assertEqual(started[0][1:], args)
+            self.assertTrue(seen[0].get("declined"), args)
+
+    def test_own_spelling_of_the_flag_is_passed_once(self):
+        for arg in ("-no-server", "--no-server=true"):
+            started, seen, out = self.agy_run([arg])
+            self.assertEqual(started[0][1:], [arg])
+            self.assertFalse(seen[0].get("declined"), arg)
+
     def test_unkept_argument_declines_even_with_auto_switch_off(self):
         self.cfg["auto_switch"] = False
         seen = []
@@ -923,18 +2371,29 @@ class Supervisor(Base):
     def test_signal_exit_prints_the_text_of_a_chat_hop(self):
         self.ended_by_signal(dict(self.REQUEST, asked=True))
 
-    def test_signal_survived_earlier_does_not_end_a_later_hop(self):
+    def signal_before_the_hop(self, seconds):
+        """A SIGHUP the tool stays up through, then a hop request seconds later."""
         self.patch(os, "kill", mock.Mock())
-        calls = []
+        calls, now = [], [1_000_000.0]
+        self.patch(time, "time", lambda: now[0])
 
         def watch(*a):
             calls.append(1)
             if len(calls) > 1:
                 return 0, None
-            signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)  # the tool stays up
+            signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)
+            now[0] += seconds
             return 0, dict(self.REQUEST)
         code, started, out = self.run_it(watch)
-        self.assertEqual((code, len(started)), (0, 2), out)
+        return code, len(started), out
+
+    def test_signal_survived_earlier_does_not_end_a_later_hop(self):
+        code, started, out = self.signal_before_the_hop(31)
+        self.assertEqual((code, started), (0, 2), out)
+
+    def test_signal_just_before_a_hop_still_counts(self):
+        code, started, out = self.signal_before_the_hop(29)
+        self.assertEqual((code, started), (128 + signal.SIGHUP, 1), out)
 
     def test_slow_start_still_counts_as_ended_right_away(self):
         now = [1_000_000.0]
@@ -1114,7 +2573,19 @@ class HookFailures(Base):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(REGISTRY["codex"].supervised_args(), [])
         self.assertEqual(run.call_args[1]["timeout"], 30)
+        self.assertIn("Could not check codex", out.getvalue())
         self.assertIn("may not be able to hop", out.getvalue())
+
+    def test_codex_help_that_fails_or_says_nothing_is_reported(self):
+        for code, text in ((1, ""), (1, "error: --no-daemon"), (0, ""), (0, " \n")):
+            self.patch(subprocess, "run", mock.Mock(return_value=subprocess.CompletedProcess([], code, stdout=text)))
+            with self.subTest(code=code, text=text), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(REGISTRY["codex"].supervised_args(), [])
+                self.assertIn("may not be able to hop", out.getvalue())
+        self.patch(subprocess, "run", mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout="Usage: codex")))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(REGISTRY["codex"].supervised_args(), [])  # An older codex: nothing to report.
+        self.assertEqual(out.getvalue(), "")
 
     def test_refresh_failure_does_not_drop_the_warning(self):
         self.patch(hook, "refresh_later", mock.Mock(side_effect=OSError("no processes")))
@@ -1267,12 +2738,12 @@ class BadConfig(Base):
         base.validate(config(accounts=dict(config()["accounts"], a={"tool": "claude", "dir": None, "email": None})))
 
     def test_switch_words_and_a_null_folder_still_load(self):
-        for value, want in ((0, False), (1, True), ("off", False), ("ON", True), ("false", False), (True, True)):
+        for value, want in ((None, False), ("", False), (0, False), (1, True), ("off", False), ("ON", True), ("false", False), (True, True)):
             self.assertIs(base.validate(config(auto_switch=value))["auto_switch"], want, value)
         self.assertEqual(base.validate(config(handoff_dir=None))["handoff_dir"], base.DEFAULTS["handoff_dir"])
 
     def test_wrong_account_values_are_config_errors(self):
-        for over in ({"auto_switch": "maybe"}, {"auto_switch": 2}, {"auto_switch": None}, {"handoff_dir": 1}, {"accounts": {"a": {"tool": "claude", "args": "-x"}}},
+        for over in ({"auto_switch": "maybe"}, {"auto_switch": 2}, {"handoff_dir": 1}, {"accounts": {"a": {"tool": "claude", "args": "-x"}}},
                      {"accounts": {"a": {"tool": "claude", "args": [1]}}}, {"accounts": {"a": {"tool": "claude", "dir": 1}}},
                      {"accounts": {"a": {"tool": "claude", "email": ["x"]}}}):
             with self.subTest(over=over), self.assertRaises(base.ConfigError):
@@ -1731,6 +3202,8 @@ class Startup(Base):
                                                   "LIMITHOP_STATE_DIR": str(copy / "s")}, **extra)))
         self.untouched()
         self.assertEqual((r.returncode, (copy / ".python").read_text().strip()), (0, py), r.stderr)
+        # ~/.local/bin off PATH must not look like a step to do first.
+        self.assertIn("is not on your PATH. That is fine once", r.stdout)
 
     # ---------- a damaged cache ----------
 
@@ -1841,7 +3314,7 @@ class Startup(Base):
     def test_commands(self):
         self.check("menubar", out="Refresh now")
         self.check("status", "--cached", out="codex")
-        self.check("shell-init", out="command limithop run a")
+        self.check("shell-init", out="/bin/limithop run a")
         self.check("refresh", "--if-older", "300")
         self.check("next", code=1, out="No session")
         self.check("--version", out=".")
@@ -2165,12 +3638,28 @@ class Installed(Base):
                 self.assertEqual(r.stdout.splitlines(), [cli.__version__, "<>", "<x>", "rc=7"], r.stderr)
                 self.assertIn("limithop run limithop", r.stderr)
 
+    def test_the_shell_line_of_a_package_works_without_path_and_doctor_agrees(self):
+        self.VENV = TMP / "shellvenv"  # A path a shebang line can hold.
+        self.addCleanup(shutil.rmtree, self.VENV, True)
+        python, script, _ = self.install()
+        fresh_executable(Path(script), "#!%s\nimport sys\nfrom limithop.cli import main\nsys.exit(main())\n" % python)
+        fresh_executable(TMP / "installed bin/claude", '#!/bin/sh\necho "claude $*"\n')
+        r = self.run_([script, "init", "--yes", "--shell"], env=self.env(SHELL="/bin/zsh"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rc = self.HOME / ".zshrc"
+        self.assertEqual(rc.read_text(), Setup.guarded(shlex.quote(script)) + "\n")
+        r = self.run_(["sh", "-c", ". %s; claude x; limithop --version" % shlex.quote(str(rc))])
+        self.assertEqual(r.stdout.splitlines(), ["claude x", cli.__version__], r.stderr)
+        for argv in ([script], [*self.start(python), "-m", "limithop"]):  # The second is what the menu bar runs.
+            out = self.run_([*argv, "doctor"], env=self.env(SHELL="/bin/zsh", LIMITHOP_SHELL=str(os.getpid()))).stdout
+            self.assertTrue(next(l for l in out.splitlines() if "shell line" in l).startswith("ok"), out)
+
     def test_shell_commands_of_a_checkout_are_unchanged(self):
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with contextlib.redirect_stdout(buf), mock.patch.dict(os.environ, PATH="%s:/usr/bin:/bin" % (ROOT / "bin")):
             cli.main(["shell-init"])
         old = "unalias %s 2>/dev/null; eval '%s() { command limithop run %s -- \"$@\"; }'"
-        self.assertEqual(buf.getvalue().splitlines(), [old % (n, n, n) for n in self.cfg["accounts"]])
+        self.assertEqual(buf.getvalue().splitlines(), ["export LIMITHOP_SHELL=$$", *(old % (n, n, n) for n in self.cfg["accounts"])])
 
     def test_a_checkout_keeps_its_command(self):
         self.assertEqual(install.command("claude"), '"%s" hook claude' % install.executable())

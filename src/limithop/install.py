@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 from .i18n import L
-from .base import HOME, STATE_DIR, read_json, real, write_json
+from .base import HOME, SESSIONS, STATE_DIR, read_json, real, write_json
 from .boot import CODE
 from .tools import REGISTRY, binary
 
@@ -104,8 +104,21 @@ def strip(tool: str, data: dict) -> dict:
     return dict(data, hooks=hooks)
 
 
+def _current(tool: str, data: dict, h: dict) -> bool:
+    """True if exactly our entries are there already, wherever they stand among other hooks."""
+    events = data.get("hooks")
+    if not isinstance(events, dict):
+        return False
+    ours = [(ev, x) for ev, groups in events.items() if isinstance(groups, list)
+            for g in groups if isinstance(g, dict) and isinstance(g.get("hooks"), list) for x in g["hooks"] if _ours(x)]
+    return sorted(ev for ev, _ in ours) == sorted(EVENTS[tool]) and all(x == h for _, x in ours)
+
+
 def add(tool: str, data: dict) -> dict:
-    data, h = strip(tool, data), {"type": "command", "command": command(tool), "timeout": 20}
+    h = {"type": "command", "command": command(tool), "timeout": 20}
+    if tool != "agy" and _current(tool, data, h):
+        return data  # Moving our entries behind hooks added later would rewrite the file, and Codex would ask for trust again.
+    data = strip(tool, data)
     if tool == "agy":
         return dict(data, **{"limithop": {ev: [h] for ev in EVENTS[tool]}})
     events = data.get("hooks")
@@ -116,6 +129,38 @@ def add(tool: str, data: dict) -> dict:
         if isinstance(hooks.get(ev, []), list):
             hooks[ev] = hooks.get(ev, []) + [{"hooks": [h]}]
     return dict(data, hooks=hooks)
+
+
+def _read(tool: str, path: Path) -> tuple[str, dict, str]:
+    """(text, settings, why the file has to be left alone)"""
+    try:
+        raw = path.read_text(encoding="utf-8") if path.exists() else ""
+        old = json.loads(raw) if raw.strip() else {}
+    except ValueError:  # Also text that is not UTF-8.
+        return "", {}, L("Skipped (invalid JSON): %s") % path
+    if not isinstance(old, dict) or tool != "agy" and old.get("hooks") is not None and not isinstance(old["hooks"], dict):
+        return raw, {}, L("Skipped (unexpected format): %s") % path
+    return raw, old, ""
+
+
+def pending(cfg: dict) -> list[Path]:
+    """Hook files that init would write."""
+    out = []
+    for tool, path in targets(cfg):
+        _, old, why = _read(tool, path)
+        if not why and add(tool, old) != old:
+            out.append(path)
+    return out
+
+
+def backup(path: Path, tag: str) -> None:
+    b = STATE_DIR / "backup"
+    b.mkdir(parents=True, exist_ok=True, mode=0o700)
+    copy = b / ("%s-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), tag, path.name))
+    n = 1
+    while copy.exists():
+        copy, n = b / ("%s.%d" % (copy.name, n)), n + 1
+    shutil.copy2(path, copy)
 
 
 def apply(cfg: dict, install: bool) -> list[str]:
@@ -133,27 +178,16 @@ def apply(cfg: dict, install: bool) -> list[str]:
     for tool, path in ((t, Path(p)) for t, p in sorted(places)):
         if not install and not path.exists():
             continue
-        try:
-            raw = path.read_text(encoding="utf-8") if path.exists() else ""
-            old = json.loads(raw) if raw.strip() else {}
-        except ValueError:  # Also text that is not UTF-8.
-            done.append(L("Skipped (invalid JSON): %s") % path)
-            continue
-        if not isinstance(old, dict) or tool != "agy" and old.get("hooks") is not None and not isinstance(old["hooks"], dict):
-            done.append(L("Skipped (unexpected format): %s") % path)
+        raw, old, why = _read(tool, path)
+        if why:
+            done.append(why)
             continue
         new = add(tool, old) if install else strip(tool, old)
         if new == old:
             done.append(L("Unchanged: %s") % path)
             continue
         if raw:
-            b = STATE_DIR / "backup"
-            b.mkdir(parents=True, exist_ok=True, mode=0o700)
-            copy = b / ("%s-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), tool, path.name))
-            n = 1
-            while copy.exists():
-                copy, n = b / ("%s.%d" % (copy.name, n)), n + 1
-            shutil.copy2(path, copy)
+            backup(path, tool)
         try:
             write_json(path, new, None)
         except OSError as e:
@@ -172,6 +206,32 @@ def installed(cfg: dict) -> dict:
         except (OSError, ValueError):  # Missing or unreadable: doctor says so.
             out[str(path)] = False
     return out
+
+
+def form() -> str:
+    """How this hook was started. Codex keeps running the command it read when its session began, and the former command
+    of a package was not isolated."""
+    return command("codex") if sys.flags.isolated else "script"
+
+
+def codex_hooks(cfg: dict) -> str:
+    """"ran" if the hooks of every Codex profile have run since its hooks.json was written: Codex skips a new or changed
+    hook until the user trusts it. Otherwise "stale", or "never" if no Codex hook has run at all."""
+    files, now = list(SESSIONS.glob("codex-*.json")), command("codex")
+    if not files:
+        return "never"
+    last = {}  # account: when a hook of one of its sessions last ran
+    for f in files:
+        data = read_json(f, {}) or {}
+        if data.get("form", now) == now:  # Sessions saved by an earlier version do not say.
+            last[data.get("account")] = max(last.get(data.get("account"), 0), f.stat().st_mtime)
+    for tool, path in targets(cfg):
+        if tool == "codex":
+            own = [last.get(n, 0) for n, a in cfg["accounts"].items()
+                   if a["tool"] == tool and real(os.path.join(REGISTRY[tool].home(a), "hooks.json")) == str(path)]
+            if not path.exists() or max(own) < path.stat().st_mtime:
+                return "stale"
+    return "ran"
 
 
 def mcp(cfg: dict, install: bool) -> list[str]:

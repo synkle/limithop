@@ -152,7 +152,7 @@ def _watch(cfg, d, run, child) -> tuple[int, dict | None]:
                     notify(L("limithop did not hop to %s") % r["option"]["account"],
                            L("The config changed, so hopping is off until you restart this session. Type your prompt again; it is also shown when this session ends.") if kept
                            else L("The config changed, so hopping is off until you restart this session."))
-            if time.time() - last > 3 and cfg["auto_switch"] and not run.get("declined"):
+            if time.time() - last > 3 and not run.get("declined"):  # Also with hopping off: the memo is still wanted.
                 last = time.time()
                 r = _limit_seen(cfg, d, run)
                 if r:
@@ -175,14 +175,16 @@ def _limit_seen(cfg, d, run) -> dict | None:
     cwd = s.get("cwd") or run["cwd"]
     found = [] if not cfg["auto_switch"] or would_loosen(run, s.get("mode", "")) else list(stops(
         cfg, context_of(cfg, run["cwd"]), run["account"], info["model"], run["used"], context_of(cfg, cwd)))
-    opt = found[0] if found else None
-    if opt and opt["kind"] != "model":
+    opt, saved = found[0] if found else None, False
+    if not opt or opt["kind"] != "model":
         try:  # No request from a hook here, so make sure the memo can be written before the session is ended.
             write_handoff(cfg, tool, cwd, s["sid"], s["transcript"], L("limit reached"), run["cwd"])
+            saved = True
         except (OSError, ValueError):
             opt = next((o for o in found if o["kind"] == "model"), None)  # Needs no memo.
     if not opt:
-        notify(L("AI limit reached: ") + os.path.basename(run["cwd"]), L("Run limithop next in that folder."))
+        notify(L("AI limit reached: ") + os.path.basename(run["cwd"]),
+               L("Handoff memo saved. Run limithop next in that folder.") if saved else L("Run limithop next in that folder."))
         return None
     return {"option": opt, "reason": L("%s hit its limit.") % run["account"], "prompt": "", "hit": True, "sid": s["sid"], "model": info["model"],
             "cwd": cwd, "transcript": s["transcript"]}

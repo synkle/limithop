@@ -2333,6 +2333,27 @@ class Supervisor(Base):
         self.patch(supervisor, "notify", lambda *a: None)
         self.assertIsNone(supervisor._limit_seen(self.cfg, d, run))
 
+    def test_limit_with_nowhere_to_go_still_saves_the_memo(self):
+        """Codex does not always run a hook at its limit, so nobody else would."""
+        for off in (False, True):  # Everything full, or hopping turned off by the user.
+            shutil.rmtree(base.STATE_DIR / "handoff", ignore_errors=True)
+            d, run = self.limit()
+            base.write_json(base.CONFIG, config(auto_switch=not off))
+            put_usage(a=(95, 95), codex=5 if off else 95, agy=95)
+            notes = []
+            self.patch(supervisor, "notify", lambda title, body: notes.append(body))
+            self.assertIsNone(supervisor._limit_seen(self.cfg, d, run))
+            self.assertEqual(len(list((base.STATE_DIR / "handoff").rglob("*.md"))), 1, off)
+            self.assertEqual(notes, ["Handoff memo saved. Run limithop next in that folder."])
+
+    def test_a_limit_is_watched_for_with_hopping_off(self):
+        d, run = self.limit()
+        seen, self.cfg["auto_switch"] = [], False
+        self.patch(supervisor, "_limit_seen", lambda *a: seen.append(1))
+        pid = os.posix_spawn("/bin/sleep", ["sleep", "1"], {})
+        self.assertEqual(supervisor._watch(self.cfg, d, run, pid), (0, None))
+        self.assertEqual(seen, [1])
+
     def test_refused_hop_does_not_block_the_next_prompt(self):
         put_usage(a=(40, 92), codex=5)
         self.refused(self.asks("gone"))

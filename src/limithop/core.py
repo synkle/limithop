@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -39,7 +38,8 @@ _DECORATION = r"[ \t*`\"'\\\]]{0,8}"  # Between a label and what follows it: Mar
 _ASSIGNS = r"(?::=|=>|(?<!\))(?<!\) )->|→|==|%3[Dd]|[:=：])"  # ") ->" is a return type
 _PARTICLE = r"(?:(?:는|은|가|이|를|을)(?=\s{0,8}[!-~])|[ \t]{1,8}(?:is|was)(?:[ \t]{1,8}now)?(?![A-Za-z]))"
 _USERPASS = r"(?!\d{1,6}:\d)(?P<v>[^\s:\"'/]{1,128}:[^\s\"'/][^\s\"']*)"  # not uid:gid
-MASKS = [(name, re.compile(pattern)) for name, pattern in (
+# Kept as text: re compiles a step when the first memo needs it and remembers it. Every hook call would pay for it here.
+MASKS = [
     # A PEM private key, also one that was cut off before its END line.
     ("private_key", r"(?P<v>-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,10}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,60}-----|\Z))"),
     # Tokens that are recognisable by how they start.
@@ -92,7 +92,7 @@ MASKS = [(name, re.compile(pattern)) for name, pattern in (
     ("next_line", r"(?im)^[ \t]{0,8}[*#>`]{0,4}[ \t]{0,4}" + _WORD + r"[*`:]{0,3}[ \t]{0,8}\n[ \t]{0,40}(?P<v>(?=\S{0,128}[0-9])\S+)(?=[ \t]*$)"),
     # Only a space between them. Hidden when the word looks like a secret, see _hide_if_secretive.
     ("spaced", r"(?i:" + _LABEL + r"[ \t]{1,200}(?!" + _WORD + r"(?![A-Za-z0-9_-]))" + _VALUE + r")"),  # not "secret access_key …"
-)]
+]
 _MARK = "\0"  # Stands for hidden text while the steps run.
 _HIDDEN = re.compile("\0[]})\"'`,;.|>*]*")
 # Colour, title and other terminal sequences go as a whole: "[32m" left behind would be glued to what follows.
@@ -133,6 +133,7 @@ def refresh(cfg: dict, max_age: int = 0) -> dict:
                 return tool_of(cfg, name).usage(cfg["accounts"][name]) or None
             except Exception:
                 return None
+        from concurrent.futures import ThreadPoolExecutor  # Not at the top: every hook call would load it.
         names = list(cfg["accounts"])
         with ThreadPoolExecutor(max(1, len(names))) as ex:
             for name, rows in zip(names, ex.map(one, names)):
@@ -379,7 +380,7 @@ def mask(s: str) -> str:
     hidden = L("[hidden]")
     s = _CONTROL.sub("", _ESCAPES.sub("", s.encode("utf-8", "replace").decode("utf-8"))).replace(hidden, _MARK)
     for name, pattern in MASKS:
-        s = pattern.sub(_hide_if_secretive if name == "spaced" else _hide, s)
+        s = re.sub(pattern, _hide_if_secretive if name == "spaced" else _hide, s)
     return s.replace(_MARK, hidden)
 
 

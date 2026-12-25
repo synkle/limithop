@@ -3734,6 +3734,15 @@ class Security(Base):
                    ("password              hunter22", "hunter22"), ("password password123hunter", "123hunter"), ("token token_hunter22", "hunter22")],
     }
 
+    def test_a_start_does_not_prepare_what_only_memos_and_lookups_need(self):
+        """Every hook call pays for what is loaded at the start."""
+        code = ("import re, sys; sys.path.insert(0, sys.argv[1]); seen = []; real = re.compile\n"
+                "re.compile = lambda p, f=0: (seen.append(str(p)), real(p, f))[1]\n"
+                "import limithop.cli, limithop.hook\n"
+                "print([p for p in seen if 'passphrase' in p or 'PRIVATE KEY' in p], 'concurrent.futures' in sys.modules)")
+        r = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code, str(ROOT / "src")], capture_output=True, text=True)
+        self.assertEqual((r.stdout.strip(), r.stderr), ("[] False", ""))
+
     def test_each_mask_step_has_examples_that_it_hides(self):
         self.assertEqual([name for name, _ in core.MASKS], list(self.EXAMPLES))
         for name, rows in self.EXAMPLES.items():

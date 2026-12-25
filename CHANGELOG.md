@@ -19,6 +19,7 @@ Fixed:
 - A refused hop now says that hopping is off until the session is restarted.
 - A Codex or agy that cannot be checked at start is reported also when its `--help` fails or prints nothing.
 - `limithop doctor` no longer takes an old Codex session as proof that the current hooks are trusted.
+- Hooks start a little faster: what only memos and usage lookups need is no longer prepared on every call.
 
 Continuing by hand:
 

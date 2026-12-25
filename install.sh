@@ -3,7 +3,8 @@
 set -eu
 root=$(cd "$(dirname "$0")" && pwd)
 bin="$HOME/.local/bin"
-ok() { [ -x "$1" ] && "$1" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; }
+unset PYTHONEXECUTABLE __PYVENV_LAUNCHER__  # macOS framework Pythons read these even with -I
+ok() { [ -x "$1" ] && "$1" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; }
 # On a Mac without the command line tools, /usr/bin/python3 only opens an install dialog
 sys=/usr/bin/python3
 [ "$(uname)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1 && sys=

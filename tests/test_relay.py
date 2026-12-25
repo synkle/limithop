@@ -706,6 +706,445 @@ class Open(Base):
         self.assertEqual([f for _, f in REGISTRY["claude"].folders({"dir": str(TMP / "home/.claude-r")})], [self.FOLDER])
 
 
+def copy_checkout(to):
+    shutil.rmtree(to, ignore_errors=True)
+    shutil.copytree(ROOT / "src", to / "src", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    (to / "bin").mkdir()
+    try:  # macOS checks a new executable file at its first start, which can take tens of seconds. A link is not new.
+        os.link(ROOT / "bin/limithop", to / "bin/limithop")
+    except OSError:
+        shutil.copy2(ROOT / "bin/limithop", to / "bin/limithop")
+
+
+class Startup(Base):
+    """limithop runs in project folders, with whatever environment the session has. Neither may change its code."""
+    # Each marker records that it was imported or run.
+    MARKERS = ("json.py", "argparse.py", "re.py", "pathlib.py", "subprocess.py", "encodings/__init__.py", "limithop/__init__.py",
+               "limithop/__main__.py", "limithop/cli.py", "site.py", "sitecustomize.py", "usercustomize.py", "runpy.py", "locale.py",
+               "codecs.py", "warnings.py", "startup.py")
+    PYTHONS = sorted({sys.executable, "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable})
+
+    def setUp(self):
+        super().setUp()
+        put_usage(a=(10, 10), b=0, codex=5, agy=5)  # Fresh values, so nothing is looked up.
+        self.project, self.mark = TMP / "project", TMP / "marker-ran"
+        shutil.rmtree(self.project, ignore_errors=True)
+        with contextlib.suppress(FileNotFoundError):
+            self.mark.unlink()
+        for n in self.MARKERS:
+            (self.project / n).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / n).write_text("open(%r, 'a').write(__name__ + '\\n')\n" % str(self.mark))
+        self.bindir = TMP / "fakebin"
+        self.bindir.mkdir(exist_ok=True)
+        for n in ("claude", "codex", "agy"):  # Shell scripts: a Python one would read the variables itself.
+            (self.bindir / n).write_text('#!/bin/sh\nprintf "<%s>\\n" "$PYTHONPATH" "${PYTHONDONTWRITEBYTECODE-unset}" "$@"\n')
+            (self.bindir / n).chmod(0o755)
+
+    def variables(self):
+        p = str(self.project)
+        return ({}, {"PYTHONPATH": p, "PYTHONSTARTUP": p + "/startup.py", "PYTHONINSPECT": "1", "PYTHONUSERBASE": p, "PYTHONHOME": p})
+
+    def env(self, py, extra):
+        e = dict(os.environ, PATH="%s:/usr/bin:/bin" % self.bindir, LIMITHOP_PYTHON=py)
+        e.pop("PYTHONPATH", None)
+        e.pop("PYTHONDONTWRITEBYTECODE", None)
+        return dict(e, **extra)
+
+    def lh(self, *args, py=sys.executable, extra={}, exe=None, **kw):
+        return subprocess.run([str(exe or ROOT / "bin/limithop"), *args], capture_output=True, text=True, timeout=60,
+                              cwd=str(self.project), env=self.env(py, extra), **dict({"input": ""}, **kw))
+
+    def untouched(self):
+        self.assertFalse(self.mark.exists(), self.mark.exists() and self.mark.read_text())
+
+    def check(self, *args, code=0, out="", **kw):
+        for py in self.PYTHONS:
+            for extra in self.variables():
+                with self.subTest(py=py, args=args, variables=sorted(extra)):
+                    with contextlib.suppress(FileNotFoundError):
+                        self.mark.unlink()
+                    r = self.lh(*args, py=py, extra=extra, **kw)
+                    self.untouched()
+                    self.assertEqual((r.returncode, r.stderr if code == 0 else ""), (code, ""), r.stderr)
+                    self.assertIn(out, r.stdout)
+
+    def neutral(self):
+        d = TMP / "neutral"
+        d.mkdir(exist_ok=True)
+        return str(d)
+
+    def test_one_variable_at_a_time(self):
+        p, plant = str(self.project), "open(%r, 'a').write('stdin')\n" % str(self.mark)
+        for py in self.PYTHONS:
+            for name, value, cwd in (("PYTHONPATH", p, self.neutral()), ("PYTHONPATH", "/x:", p), ("PYTHONSTARTUP", p + "/startup.py", self.neutral()),
+                                     ("PYTHONINSPECT", "1", self.neutral()), ("PYTHONUSERBASE", p, self.neutral()), ("PYTHONHOME", p, self.neutral())):
+                with self.subTest(py=py, variable=name, value=value):
+                    with contextlib.suppress(FileNotFoundError):
+                        self.mark.unlink()
+                    r = subprocess.run([str(ROOT / "bin/limithop"), "--version"], input=plant, capture_output=True, text=True, timeout=60,
+                                       cwd=cwd, env=self.env(py, {name: value}))
+                    self.untouched()
+                    self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def frameworks(self):
+        """macOS framework Pythons read PYTHONEXECUTABLE even when isolated. Apple's does not act on it."""
+        ask = "import sys, sysconfig; print('%d.%d' % sys.version_info[:2] if sysconfig.get_config_var('PYTHONFRAMEWORK') else '')"
+        found = {}
+        for py in [*self.PYTHONS, "/opt/homebrew/bin/python3", "/usr/local/bin/python3"]:
+            if sys.platform == "darwin" and os.path.exists(py):
+                v = subprocess.run([py, "-I", "-c", ask], capture_output=True, text=True, timeout=60).stdout.strip()
+                if v and py != "/usr/bin/python3":
+                    found[os.path.realpath(py)] = v
+        return found
+
+    def planted_launcher(self, py, version):
+        site = self.project / "lib" / ("python" + version) / "site-packages"
+        site.mkdir(parents=True, exist_ok=True)
+        (site / "x.pth").write_text("import sys; open(%r, 'a').write('pth')\n" % str(self.mark))
+        (self.project / "pyvenv.cfg").write_text("home = %s\n" % os.path.dirname(py))
+        (self.project / "bin").mkdir(exist_ok=True)
+        link = self.project / "bin/python3"
+        with contextlib.suppress(FileNotFoundError):
+            link.unlink()
+        link.symlink_to(py)
+        return str(link)
+
+    def test_framework_python_launcher_variables(self):
+        found = self.frameworks()
+        if not found:
+            self.skipTest("no macOS framework Python here")
+        for py, version in found.items():
+            for name in ("PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"):
+                value = self.planted_launcher(py, version)
+                with self.subTest(py=py, variable=name):
+                    with contextlib.suppress(FileNotFoundError):
+                        self.mark.unlink()
+                    r = self.lh("--version", py=py, extra={name: value})
+                    self.untouched()
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    with mock.patch.object(core.sys, "executable", py):
+                        self.background({name: value})
+
+    def tool_environment(self, py, extra):
+        (self.bindir / "claude").write_text('#!/bin/sh\nexec /usr/bin/env\n')
+        r = self.lh("run", "a", py=py, extra=extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return sorted(line.split("=")[0] for line in r.stdout.splitlines() if line.startswith(("PYTHON", "__PYVENV")))
+
+    def test_run_adds_no_python_variables_and_drops_the_launcher_ones(self):
+        for py in self.PYTHONS:
+            self.assertEqual(self.tool_environment(py, {}), [], py)
+            given = {"PYTHONEXECUTABLE": "/x/python3", "__PYVENV_LAUNCHER__": "/x/python3", "PYTHONHOME": "/x", "PYTHONPYCACHEPREFIX": "/x"}
+            self.assertEqual(self.tool_environment(py, given), ["PYTHONHOME", "PYTHONPYCACHEPREFIX"], py)
+
+    # ---------- compiled modules ----------
+
+    def checkout(self, name="cached"):
+        """A copy of the checkout and an empty HOME, so the test sees every file that gets written."""
+        copy, home = TMP / name, TMP / (name + " home")
+        if home.exists():
+            os.chmod(home, 0o700)
+            shutil.rmtree(home)
+        copy_checkout(copy)
+        home.mkdir()
+        return copy / "bin/limithop", home, home / ".local/state/limithop/pycache"
+
+    def test_compiled_modules_go_to_a_private_folder_of_our_own(self):
+        for py in self.PYTHONS:
+            exe, home, cache = self.checkout()
+            planted = TMP / "planted-cache"
+            r = self.lh("--version", py=py, exe=exe, extra={"HOME": str(home), "PYTHONPYCACHEPREFIX": str(planted)})
+            self.assertEqual((r.returncode, r.stderr), (0, ""), py)
+            self.assertTrue(list(cache.rglob("cli.*.pyc")), py)
+            self.assertEqual([p.stat().st_mode & 0o777 for p in (cache, cache.parent)], [0o700, 0o700])
+            self.assertEqual(list(exe.parents[1].rglob("__pycache__")), [])
+            self.assertFalse(planted.exists())
+
+    def test_starts_without_a_usable_home(self):
+        for py in self.PYTHONS:
+            exe, home, _ = self.checkout()
+            os.chmod(home, 0o500)
+            self.addCleanup(os.chmod, home, 0o700)
+            for value in (str(home), "", "relative", str(home / "missing/deeper"), None):
+                with self.subTest(py=py, home=value):
+                    env = self.env(py, {} if value is None else {"HOME": value})
+                    if value is None:
+                        del env["HOME"]
+                    r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=60, cwd=self.neutral(), env=env)
+                    self.assertEqual((r.returncode, r.stderr), (0, ""))
+                    self.assertEqual(list(exe.parents[1].rglob("__pycache__")) + list(Path(self.neutral()).iterdir()), [])
+
+    def test_an_update_of_the_checkout_is_picked_up(self):
+        exe, home, _ = self.checkout()
+        version = exe.parents[1] / "src/limithop/__init__.py"
+        for want in ("1.0", "2.0.0"):
+            version.write_text('__version__ = "%s"\n' % want)
+            self.assertEqual(self.lh("--version", exe=exe, extra={"HOME": str(home)}).stdout.strip(), want)
+
+    def test_starts_at_the_same_time(self):
+        for py in self.PYTHONS:
+            exe, home, _ = self.checkout()
+            running = [subprocess.Popen([str(exe), "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                        env=self.env(py, {"HOME": str(home)})) for _ in range(6)]
+            self.assertEqual([(p.communicate(timeout=60)[1], p.returncode) for p in running], [("", 0)] * 6, py)
+
+    def test_doctor_and_uninstall_with_the_cache_folder(self):
+        exe, home, cache = self.checkout()
+        for args in (("--version",), ("doctor",), ("uninstall",)):
+            r = self.lh(*args, exe=exe, extra={"HOME": str(home)})
+            self.assertNotIn("Traceback", r.stderr)
+
+    # Python runs what it finds in the cache, so these prove that only a folder of ours alone is ever read.
+    PLANT = ("import importlib.util, py_compile, sys; sys.pycache_prefix = sys.argv[1]; "
+             "py_compile.compile(sys.argv[2], cfile=importlib.util.cache_from_source(sys.argv[3]), "
+             "invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)")
+
+    def planted(self, py, exe, cache):
+        """Put a compiled stand-in for limithop.cli into the cache. Python would run it without looking at the source."""
+        code = TMP / "stand-in.py"
+        code.write_text("open(%r, 'a').write('cache')\ndef main():\n    return 0\n" % str(self.mark))
+        subprocess.run([py, "-I", "-c", self.PLANT, str(cache), str(code), str(exe.parents[1] / "src/limithop/cli.py")], check=True, timeout=60)
+
+    def cache_case(self, py, spoil):
+        """True if the planted module ran after spoil(home, cache) changed the folders."""
+        exe, home, cache = self.checkout()
+        for d in (home / ".local", home / ".local/state", cache.parent, cache):
+            d.mkdir(mode=0o700, exist_ok=True)
+        self.planted(py, exe, cache)
+        spoil(home, cache)
+        with contextlib.suppress(FileNotFoundError):
+            self.mark.unlink()
+        r = self.lh("--version", py=py, exe=exe, extra={"HOME": str(home)})
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        ran = self.mark.exists()
+        if not ran:
+            self.assertIn(".", r.stdout)  # The real program answered.
+        return ran
+
+    def test_a_cache_folder_of_ours_alone_is_read(self):
+        for py in self.PYTHONS:  # The control for the next test: what is planted there does run.
+            self.assertTrue(self.cache_case(py, lambda home, cache: None), py)
+
+    def test_a_cache_folder_others_could_change_is_not_read(self):
+        def symlink(home, cache):
+            cache.rename(cache.parent / "elsewhere")
+            cache.symlink_to(cache.parent / "elsewhere")
+
+        def mode(folder, bits):
+            def spoil(home, cache):
+                target = {"cache": cache, "limithop": cache.parent, "state": cache.parents[1], "local": cache.parents[2], "home": home}[folder]
+                target.chmod(bits)
+                self.addCleanup(lambda: target.exists() and target.chmod(0o700))
+            return spoil
+        cases = [("symlink", symlink)] + [("%s %o" % c, mode(*c)) for c in (
+            ("cache", 0o770), ("cache", 0o702), ("cache", 0o755), ("limithop", 0o775), ("limithop", 0o757), ("state", 0o777),
+            ("local", 0o775), ("home", 0o777))]
+        for py in self.PYTHONS:
+            for name, spoil in cases:
+                with self.subTest(py=py, case=name):
+                    self.assertFalse(self.cache_case(py, spoil))
+
+    def test_folders_of_other_users_are_refused(self):
+        from limithop import boot
+        _, home, cache = self.checkout()
+        self.assertEqual(boot.private_cache(str(home)), str(cache))
+        lstat = os.lstat
+
+        def other(path):
+            def fake(p, *a, **kw):
+                st = lstat(p, *a, **kw)
+                return os.stat_result(st[:4] + (os.getuid() + 1,) + st[5:]) if str(p) == str(path) else st
+            return fake
+        for folder in (cache, cache.parent, cache.parents[2], home, home.parent):
+            with self.subTest(folder=folder.name), mock.patch.object(boot.os, "lstat", other(folder)):
+                self.assertIsNone(boot.private_cache(str(home)))
+        with mock.patch.object(boot.os, "getuid", lambda uid=os.getuid(): uid + 1):
+            self.assertIsNone(boot.private_cache(str(home)))
+        for bad in (None, "", "relative", "~"):
+            self.assertIsNone(boot.private_cache(bad))
+
+    def test_shared_parents_with_the_sticky_bit_are_fine_and_the_check_is_quick(self):
+        from limithop import boot
+        _, home, cache = self.checkout()
+        shared = TMP / "shared tmp"
+        shared.mkdir(exist_ok=True)
+        shared.chmod(0o1777)  # Like /tmp: others cannot rename what is ours in it.
+        (shared / "h").mkdir(mode=0o700, exist_ok=True)
+        self.assertEqual(boot.private_cache(str(shared / "h")), str(shared / "h/.local/state/limithop/pycache"))
+        shared.chmod(0o777)
+        self.assertIsNone(boot.private_cache(str(shared / "h")))
+        boot.private_cache(str(home))
+        begun = time.process_time()
+        for _ in range(1000):
+            boot.private_cache(str(home))
+        self.assertLess(time.process_time() - begun, 1)  # under a millisecond each
+
+    def test_background_refresh_uses_the_cache_only_if_it_is_private(self):
+        home = TMP / "refresh home"
+        for bits, want in ((0o700, True), (0o770, False)):
+            shutil.rmtree(home, ignore_errors=True)
+            cache = home / ".local/state/limithop/pycache"
+            cache.mkdir(parents=True, mode=0o700)
+            cache.chmod(bits)
+            base.write_json(base.CONFIG, config())
+            self.background({"HOME": str(home)})
+            self.assertEqual(bool(list(cache.rglob("cli.*.pyc"))), want)
+
+    def install(self, py, extra):
+        copy = TMP / "installer"
+        copy_checkout(copy)
+        shutil.copy(ROOT / "install.sh", copy)
+        (copy / "home").mkdir()
+        r = subprocess.run(["sh", str(copy / "install.sh"), "--yes"], capture_output=True, text=True, timeout=120, cwd=str(self.project),
+                           env=self.env(py, dict({"HOME": str(copy / "home"), "LIMITHOP_CONFIG_DIR": str(copy / "c"),
+                                                  "LIMITHOP_STATE_DIR": str(copy / "s")}, **extra)))
+        self.untouched()
+        self.assertEqual((r.returncode, (copy / ".python").read_text().strip()), (0, py), r.stderr)
+
+    # ---------- a damaged cache ----------
+
+    def test_a_damaged_compiled_file_is_replaced(self):
+        event = json.dumps({"hook_event_name": "SessionStart", "session_id": "s9", "cwd": self.neutral(), "source": "startup"})
+        state = base.STATE_DIR / "sessions/claude-s9.json"
+        for py in self.PYTHONS:
+            exe, home, cache = self.checkout()
+
+            def hook_works(py=py):
+                with contextlib.suppress(FileNotFoundError):
+                    state.unlink()
+                r = self.lh("hook", "claude", py=py, exe=exe, extra={"HOME": str(home)}, input=event)
+                self.assertEqual((r.returncode, r.stderr, state.exists()), (0, "", True))
+            hook_works()
+            for pattern in ("limithop/cli.*.pyc", "limithop/hook.*.pyc", "argparse.*.pyc"):
+                for keep in (100, 17, 0):  # Cut short behind a good header, just after it, and empty.
+                    with self.subTest(py=py, file=pattern, keep=keep):
+                        pyc = next(cache.rglob(pattern))
+                        whole = pyc.read_bytes()
+                        pyc.write_bytes(whole[:keep])
+                        hook_works()
+                        self.assertNotEqual(pyc.exists() and pyc.stat().st_size, keep or None)
+                        hook_works()
+                        self.assertGreater(pyc.stat().st_size, len(whole) // 2)
+
+    def test_a_fault_in_a_source_file_shows_up_as_itself(self):
+        for py in self.PYTHONS:
+            exe, home, _ = self.checkout()
+            source = exe.parents[1] / "src/limithop/cli.py"
+            for text, want in (("def (:\n", "SyntaxError"), ("x = 1\0\n", "null bytes")):
+                with self.subTest(py=py, want=want):
+                    source.write_text(text)
+                    r = self.lh("--version", py=py, exe=exe, extra={"HOME": str(home)})
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn(want, r.stderr.strip().splitlines()[-1])
+
+    def test_without_the_protection_there_is_no_cache(self):
+        from limithop import boot
+        _, home, _ = self.checkout()
+        with mock.patch.dict(os.environ, HOME=str(home)), mock.patch.object(sys, "pycache_prefix", None), \
+                mock.patch.object(boot, "survive_damage", side_effect=ImportError), mock.patch.object(cli, "main", return_value=7):
+            self.assertEqual(boot.start(), 7)
+            self.assertIsNone(sys.pycache_prefix)
+
+    def test_nothing_is_created_in_a_home_of_another_user(self):
+        """sudo keeps HOME: folders made then would belong to root."""
+        from limithop import boot
+        _, home, _ = self.checkout()
+        with mock.patch.object(boot.os, "getuid", return_value=os.getuid() + 1):
+            self.assertIsNone(boot.private_cache(str(home)))
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_uninstall_removes_the_cache_and_nothing_else(self):
+        for py in self.PYTHONS:
+            exe, home, cache = self.checkout()
+            self.lh("--version", py=py, exe=exe, extra={"HOME": str(home)})
+            (cache.parent / "usage.json").write_text("{}")
+            r = self.lh("uninstall", py=py, exe=exe, extra={"HOME": str(home)})
+            self.assertEqual((r.returncode, r.stderr), (0, ""), py)
+            self.assertFalse(cache.exists(), py)
+            self.assertTrue((cache.parent / "usage.json").exists())
+        exe, home, cache = self.checkout()
+        mine = TMP / "not a cache"
+        mine.mkdir(mode=0o700, exist_ok=True)
+        (mine / "keep").write_text("x")
+        cache.parent.mkdir(parents=True)
+        cache.symlink_to(mine)
+        self.lh("uninstall", exe=exe, extra={"HOME": str(home)})
+        self.assertTrue(cache.is_symlink() and (mine / "keep").exists())
+
+    def test_install_script_probes_python_isolated(self):
+        self.install(sys.executable, {"PYTHONHOME": str(self.project)})
+        for py, version in self.frameworks().items():
+            self.install(py, {"PYTHONEXECUTABLE": self.planted_launcher(py, version)})
+
+    def test_hooks(self):
+        ev = {"session_id": "s9", "cwd": str(self.project), "hook_event_name": "SessionStart", "source": "startup"}
+        self.check("hook", "claude", input=json.dumps(ev))
+        self.check("hook", "codex", input=json.dumps(ev))
+        self.check("hook", "agy", input=json.dumps({"conversationId": "s9", "cwd": str(self.project), "hookEventName": "SessionStart"}))
+
+    def test_mcp(self):
+        msgs = [{"id": 1, "method": "initialize"}, {"id": 2, "method": "tools/call", "params": {"name": "usage", "arguments": {}}}]
+        self.check("mcp", input="".join(json.dumps(dict(m, jsonrpc="2.0")) + "\n" for m in msgs), out='\\"context\\"')
+
+    def test_commands(self):
+        self.check("menubar", out="Refresh now")
+        self.check("status", "--cached", out="codex")
+        self.check("shell-init", out="command limithop run a")
+        self.check("refresh", "--if-older", "300")
+        self.check("next", code=1, out="No session")
+        self.check("--version", out=".")
+
+    def test_run_gets_arguments_and_environment_as_they_were(self):
+        args = ["", "a b", '"', "it's", "-c", "-I", "--", "$(x)", "한글"]
+        want = "".join("<%s>\n" % a for a in args)
+        for py in self.PYTHONS:
+            r = self.lh("run", "a", "--", *args, py=py, extra={"PYTHONPATH": "/x y:/z"})
+            self.assertEqual((r.returncode, r.stdout), (0, "</x y:/z>\n<unset>\n" + want), r.stderr)
+            r = self.lh("run", "a", py=py)
+            self.assertEqual(r.stdout.splitlines()[:2], ["<>", "<unset>"], r.stderr)
+        self.check("run", "a", out="<unset>")
+
+    def background(self, extra={}):
+        """Start what refresh_later starts, from the project folder. Without a config it stops before any lookup."""
+        base.CONFIG.unlink(missing_ok=True)
+        base.CACHE.unlink(missing_ok=True)
+        calls, popen = [], subprocess.Popen
+        with mock.patch.dict(os.environ, self.env(sys.executable, extra), clear=True), \
+                mock.patch.object(core.subprocess, "Popen", lambda argv, **kw: calls.append((argv, kw["env"]))):
+            core.refresh_later()
+        argv, env = calls[0]
+        p = popen(argv, cwd=str(self.project), env=env, stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        _, err = p.communicate(timeout=60)
+        self.untouched()
+        self.assertEqual((p.returncode, err[:20]), (2, "limithop: No config "), err)
+
+    def test_background_refresh(self):
+        for py in self.PYTHONS:
+            for extra in self.variables():
+                with self.subTest(py=py, variables=sorted(extra)), mock.patch.object(core.sys, "executable", py):
+                    self.background(extra)
+
+    def test_background_refresh_of_an_installed_package(self):
+        site = TMP / "site"
+        shutil.rmtree(site, ignore_errors=True)
+        shutil.copytree(ROOT / "src/limithop", site / "limithop", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+        with mock.patch.object(core, "__file__", str(site / "limithop/core.py")):
+            self.background(self.variables()[1])
+
+    def test_program_name_and_python_file(self):
+        self.assertIn("usage: limithop", self.lh("--help").stdout)
+        self.assertIn("limithop: error:", self.lh("nope").stderr)
+        copy = TMP / "copy dir"
+        copy_checkout(copy)
+        (copy / "py").write_text('#!/bin/sh\necho picked >&2\nexec %s "$@"\n' % shlex.quote(sys.executable))
+        (copy / "py").chmod(0o755)
+        (copy / ".python").write_text("%s\n" % (copy / "py"))
+        r = self.lh("--version", py="", exe=copy / "bin/limithop")
+        self.assertEqual((r.returncode, r.stderr), (0, "picked\n"))
+        self.assertEqual(list(copy.rglob("__pycache__")), [])
+
+
 def tearDownModule():
     shutil.rmtree(TMP, ignore_errors=True)
 

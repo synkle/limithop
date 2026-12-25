@@ -35,8 +35,7 @@
 - 아이콘의 숫자는 가장 최근에 쓴 계정의 사용률입니다. 오른쪽 버튼을 누르면 모든 계정과 설정이 나옵니다.
 - WSL 에 limithop 가 있으면 그 설정과 사용량을 보여 줍니다. 없으면 윈도우에 설치한 도구를 조회하며, 이때는 파이썬 3.9 이상과 아래 명령으로 만든 설정이 필요합니다.
 
-      $env:PYTHONPATH = "$HOME\limithop\src"; $env:PYTHONUTF8 = 1
-      py -m limithop init
+      py -I -X utf8 -c "import sys; sys.path.insert(0, sys.argv.pop(1)); from limithop.cli import main; sys.exit(main())" "$HOME\limithop\src" init
 
 - 어느 쪽을 볼지 정하려면 `install-tray.ps1 -Mode wsl` 또는 `-Mode native` 를 씁니다.
 

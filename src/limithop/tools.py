@@ -230,7 +230,7 @@ class Claude(Tool):
         return rows
 
     @staticmethod
-    def _reset(t):  # "Dec 20 at 9pm" -> "12/20 21:00"; unknown formats stay as they are.
+    def _reset(t):  # "Mar 10 at 9pm" -> "03/10 21:00"; unknown formats stay as they are.
         for f in ("%b %d at %I%p", "%b %d at %I:%M%p"):
             try:
                 return datetime.strptime("2000 " + t, "%Y " + f).strftime("%m/%d %H:%M")

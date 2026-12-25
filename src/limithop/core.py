@@ -57,8 +57,12 @@ def refresh_later(max_age: int = 300) -> None:
     """Refresh in the background when stale, for setups without a menu bar."""
     if (read_json(CACHE, {}) or {}).get("_at", 0) > time.time() - max_age:
         return
-    subprocess.Popen([sys.executable, "-s", "-m", "limithop", "refresh", "--if-older", str(max_age)], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    # Isolated like bin/limithop. An installed package is on the path already, and keeps its place behind the standard library.
+    code = "import sys; p = sys.argv.pop(1); p in sys.path or sys.path.insert(0, p); from limithop.boot import start; sys.exit(start())"
+    subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", "-c", code, str(Path(__file__).absolute().parents[1]),
+                      "refresh", "--if-older", str(max_age)], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                     env={k: v for k, v in os.environ.items() if k not in ("PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__")})
 
 
 def usage(name: str, cache: dict | None = None) -> dict | None:

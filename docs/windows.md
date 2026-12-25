@@ -35,8 +35,7 @@ Clone the repository to a Windows folder as well and run this in a normal PowerS
 - The number is the usage of the account you used last. Right-click for all accounts and settings.
 - If limithop is installed in WSL, the tray shows that one. Otherwise it reads the tools installed on Windows, which needs Python 3.9 or later and a config:
 
-      $env:PYTHONPATH = "$HOME\limithop\src"; $env:PYTHONUTF8 = 1
-      py -m limithop init
+      py -I -X utf8 -c "import sys; sys.path.insert(0, sys.argv.pop(1)); from limithop.cli import main; sys.exit(main())" "$HOME\limithop\src" init
 
 - `install-tray.ps1 -Mode wsl` or `-Mode native` picks one explicitly.
 

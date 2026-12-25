@@ -47,7 +47,9 @@ function Get-RelayCommand([string]$mode, [string[]]$relayArgs) {
     }
     $py = Get-Command py, python -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $py) { throw (T 'Python 3.9 or later is required.') }
-    @{ File = $py.Source; Arguments = ((@('-m', 'limithop') + $relayArgs) | ForEach-Object { ConvertTo-WinArg $_ }) -join ' ' }
+    # -I keeps the current folder and PYTHON* variables out; the checkout is passed as an argument instead
+    $start = @('-I', '-B', '-X', 'utf8', '-c', 'import sys; sys.path.insert(0, sys.argv.pop(1)); from limithop.cli import main; sys.exit(main())', (Join-Path $Root 'src'))
+    @{ File = $py.Source; Arguments = (($start + $relayArgs) | ForEach-Object { ConvertTo-WinArg $_ }) -join ' ' }
 }
 
 function Start-Relay([string]$mode, [string[]]$relayArgs) {
@@ -59,10 +61,6 @@ function Start-Relay([string]$mode, [string[]]$relayArgs) {
     $i.RedirectStandardError = $true
     $i.StandardOutputEncoding = [Text.Encoding]::UTF8
     $i.StandardErrorEncoding = [Text.Encoding]::UTF8
-    if ($mode -eq 'native') {
-        $i.EnvironmentVariables['PYTHONPATH'] = Join-Path $Root 'src'
-        $i.EnvironmentVariables['PYTHONUTF8'] = '1'
-    }
     $p = [System.Diagnostics.Process]::Start($i)
     @{ Process = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync(); Started = Get-Date }
 }

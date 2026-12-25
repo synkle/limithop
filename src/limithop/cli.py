@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from . import __version__, core, install, launch, settings
+from .boot import private_cache
 from .i18n import L, language
 from .base import CACHE, CONFIG, MENUBAR, RUNS, TOOLS, ConfigError, context_of, load, notify, read_json, validate, write_json
 from .tools import REGISTRY, binary, tool_of
@@ -91,6 +92,10 @@ def cmd_uninstall(a) -> int:
         # only the link made by install.sh; uv and pipx manage their own
         os.unlink(link)
         print(L("Removed command link: %s") % link)
+    cache = private_cache(os.environ.get("HOME"), create=False)
+    if cache:  # Compiled modules are no record. Stop writing first, or a later import would bring the folder back.
+        sys.dont_write_bytecode = True
+        shutil.rmtree(cache, ignore_errors=True)
     print(L("Remove the limithop line from your shell config to finish. Config and records were kept: %s") % CONFIG.parent)
     return 0
 

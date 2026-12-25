@@ -8,4 +8,7 @@ root=$(cd "$(dirname "$f")/.." && pwd)
 py=${LIMITHOP_PYTHON:-}
 [ -n "$py" ] || { [ -r "$root/.python" ] && read -r py < "$root/.python"; }  # the Python picked by install.sh
 [ -n "$py" ] && [ -x "$py" ] || py=python3
-PYTHONPATH="$root/src" PYTHONDONTWRITEBYTECODE=1 exec "$py" -s -m limithop "$@"
+# -I keeps the current folder, PYTHON* variables and user site-packages out of our imports. macOS framework
+# Pythons read these two even so: drop them. Nothing else is changed, so run passes it on to the tool.
+unset PYTHONEXECUTABLE __PYVENV_LAUNCHER__
+exec "$py" -I -B -X utf8 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from limithop.boot import start; sys.exit(start())' "$root/src" "$@"

@@ -4,6 +4,8 @@
 
 **Your coding agent is at 91%. limithop moves your next prompt to another model, Codex or Antigravity before you hit the wall.**
 
+By default it only switches to a fallback model on the same Claude account, which helps when only the limit of a model other than Opus is nearly full. When the account's overall limit is nearly full, it can only hop if you allowed another tool, such as Codex or agy.
+
 [![test](https://github.com/synkle/limithop/actions/workflows/test.yml/badge.svg)](https://github.com/synkle/limithop/actions/workflows/test.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -15,13 +17,13 @@ English | [한국어](README.ko.md)
 
 Getting blocked in the middle of a task costs more than the wait: you re-explain everything to the next tool. limithop watches the usage limits of Claude Code, Codex and Antigravity CLI (`agy`) and hops while there is still room.
 
-- **Before the limit, not after.** At 80% it warns. At 90% your next prompt goes to a place with room. A running answer is never cut off.
+- **Before the limit, not after.** At 80% it warns. At 90% your next prompt goes to an allowed place with room; if there is none, a memo is saved and you stay. A running answer is never cut off.
 - **Your prompt comes along.** The new session starts with what you just typed, plus a memo of your recent requests, the last answers and the git state.
 - **Same chat when possible.** Moving to another model on the same account resumes the same conversation.
 - **You stay in control.** A 10 second countdown: Enter hops now, `n` cancels. If the next tool fails to start, you return to the original session with your prompt.
 - **Or just ask.** With the MCP server, say "hand this to Codex" or "how much is left?" in the chat.
 - **All limits at a glance** in the macOS menu bar or the Windows tray.
-- **Small and local.** Python standard library only, no background service, no telemetry. It never reads or copies your logins.
+- **Small and local.** Python standard library only, no background service, no telemetry. It never copies the tools' login passwords or tokens. If you set `email` for a Claude account, it reads the signed-in address to check it.
 
 ## Install
 
@@ -84,7 +86,7 @@ For any other MCP client, use the command `limithop` with the argument `mcp`. `l
 
 ## Where it hops
 
-Out of the box limithop only switches to another **model on the same account**. Hopping to another tool sends your work to another company, so you turn that on per context, either during `init` or later:
+Out of the box limithop only switches to another **model on the same account**. By default it does this on its own for Claude Code only (to `opus`, setting `fallback_model`), only if the session is not on that model already and only while both the account's overall limit and that model's own limit have room. Hopping to another tool sends your work to another company, so you turn that on per context, either during `init` or later:
 
 ```sh
 limithop config set auto.work.codex on
@@ -96,7 +98,7 @@ A context is a set of folders, such as work or personal, with its own accounts a
 |---|---|
 | 80% (`warn`) | One warning |
 | 90% (`switch`) | Your next prompt moves to the next allowed stop with room |
-| Limit reached | The memo is saved and the interrupted work continues at the next stop |
+| Limit reached | The memo is saved and the interrupted work continues at the next allowed stop with room |
 | Nowhere to go | The memo is saved and you stay where you are |
 
 ## No account rotation
@@ -145,12 +147,13 @@ On macOS each account also has **Open a new session**, with its recent folders. 
 | `launchers` | Your own apps, `{"name": "command with {cmd}"}` |
 | `lang` | `en` or `ko` |
 
-A Claude account with its own `dir` shares instructions, settings and chat history with `~/.claude`, and only the login is separate. Set `"share": false` to keep everything apart.
+A Claude account with its own `dir` shares instructions, settings and chat history with `~/.claude`, and only the login is separate. The MCP servers in `~/.claude.json` are copied to the new profile, with any keys in their settings. Set `"share": false` to keep everything apart.
 
 ## Good to know
 
-- Prompts that start with `/`, `!` or `<`, prompts with images and prompts over 100 KB stay where they are.
-- No automatic hop in plan mode, or after you tightened permissions inside the session: a relaunch would lose that restriction.
+- Prompts that start with `/`, `!` or `<` and prompts over 100 KB stay where they are. So do prompts with images in Claude Code, if its version tells hooks about them. In Codex and agy limithop cannot see images: the text of such a prompt can move without them, so press `n` in the countdown. The text is then sent again at once in the original session, still without the images, so attach them in your next prompt. If the limit is reached while such a prompt is answered, in any tool, the work can continue elsewhere from the memo's text only.
+- Cancelling a hop turns automatic hops off for the rest of that run.
+- No automatic hop while Claude Code is in plan mode, or after you tightened permissions in a Claude Code or Codex session that was started with a flag that skips all permission checks (such as `--dangerously-skip-permissions`): a relaunch would lose that restriction. limithop cannot see plan mode in Codex, permissions tightened in sessions started without such a flag, or any of this in agy, so there a hop can still happen. Cancelling a hop restarts the session too, so check the restriction afterwards. If you rely on it, turn automatic hops off with `limithop config set auto_switch off`.
 - Permission and folder arguments are kept when the same tool is relaunched and are not carried to another tool. An argument limithop does not know turns hopping off for that run.
 - Hopping ends the original session, including anything it was running in the background.
 - The memo hides values that look like passwords, tokens or keys, but only in forms it recognizes. Among those it misses: passwords given as command flags (`-pSECRET`), sentences such as "SECRET is the password", unquoted passwords with spaces, later items of a list, default values in code and unknown token formats. The memo also names the full transcript, which is not masked and which the next tool can open. Only your user can read the memo.

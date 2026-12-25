@@ -52,14 +52,16 @@ git clone https://github.com/synkle/limithop ~/limithop
 Then add this line to `~/.zshrc` or `~/.bashrc` and open a new terminal:
 
 ```sh
-eval "$(limithop shell-init)"
+eval "$(PYTHONPATH= limithop shell-init)"
 ```
 
 Now use `claude`, `codex` and `agy` as before. Hopping works in sessions started through these commands; `command claude` skips limithop.
 
 **Codex users:** open `codex`, look at the limithop hooks in `/hooks` and trust them. Codex does not run new hooks until you do.
 
-Check the setup with `limithop doctor`. Undo it with `limithop uninstall`: your other hooks stay, and the original files are in `~/.local/state/limithop/backup`.
+Check the setup with `limithop doctor`. To update, use `uv tool upgrade limithop`, `pipx upgrade limithop` or `git pull` in the checkout, then open a new terminal and restart open sessions. **Coming from 0.1.1 or earlier with uv, pipx or pip,** also run `limithop init` again, `limithop mcp install` if you use the MCP server, replace the line above in your shell file and, if you use Codex, trust the hooks in `/hooks` again.
+
+Undo the setup with `limithop uninstall`: your other hooks stay, and the original files are in `~/.local/state/limithop/backup`.
 
 ## Ask in the chat (MCP)
 
@@ -147,11 +149,12 @@ A Claude account with its own `dir` shares instructions, settings and chat histo
 
 ## Good to know
 
-- Prompts that start with `/`, `!` or `<`, and prompts with images, stay where they are.
+- Prompts that start with `/`, `!` or `<`, prompts with images and prompts over 100 KB stay where they are.
 - No automatic hop in plan mode, or after you tightened permissions inside the session: a relaunch would lose that restriction.
 - Permission and folder arguments are kept when the same tool is relaunched and are not carried to another tool. An argument limithop does not know turns hopping off for that run.
 - Hopping ends the original session, including anything it was running in the background.
-- The memo hides values that look like passwords, but not perfectly. Only your user can read the file.
+- The memo hides values that look like passwords, tokens or keys, but only in forms it recognizes. Among those it misses: passwords given as command flags (`-pSECRET`), sentences such as "SECRET is the password", unquoted passwords with spaces, later items of a list, default values in code and unknown token formats. The memo also names the full transcript, which is not masked and which the next tool can open. Only your user can read the memo.
+- The prompt you are sending goes to the next tool exactly as you typed it.
 - Codex and agy may ask you to trust a folder the first time they open it.
 - Codex is started with `--no-daemon`, so that its hooks belong to the session.
 - Usage is read every 5 minutes through each tool's own usage command, which does not call a model.

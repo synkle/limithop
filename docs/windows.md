@@ -38,6 +38,7 @@ Clone the repository to a Windows folder as well and run this in a normal PowerS
       py -I -X utf8 -c "import sys; sys.path.insert(0, sys.argv.pop(1)); from limithop.cli import main; sys.exit(main())" "$HOME\limithop\src" init
 
 - `install-tray.ps1 -Mode wsl` or `-Mode native` picks one explicitly.
+- To update, run `git pull` in the Windows folder, choose Quit in the tray menu and run `install-tray.ps1` again. limithop inside WSL is a checkout of its own: update it there as well.
 
 ## 3. Continuing by hand without WSL
 

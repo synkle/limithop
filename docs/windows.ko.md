@@ -38,6 +38,7 @@
       py -I -X utf8 -c "import sys; sys.path.insert(0, sys.argv.pop(1)); from limithop.cli import main; sys.exit(main())" "$HOME\limithop\src" init
 
 - 어느 쪽을 볼지 정하려면 `install-tray.ps1 -Mode wsl` 또는 `-Mode native` 를 씁니다.
+- 업데이트는 윈도우 폴더에서 `git pull` 을 하고, 트레이 메뉴에서 **끝내기**를 누른 뒤 `install-tray.ps1` 을 다시 실행합니다. WSL 안의 limithop 는 따로 받은 저장소이니 그쪽에서도 업데이트합니다.
 
 ## 3. WSL 없이 손으로 이어가기
 

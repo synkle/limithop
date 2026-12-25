@@ -6,6 +6,7 @@ import base64
 import functools
 import json
 import os
+import shlex
 import shutil
 import sys
 import time
@@ -14,7 +15,7 @@ from pathlib import Path
 from . import __version__, core, install, launch, settings
 from .boot import private_cache
 from .i18n import L, language
-from .base import CACHE, CONFIG, MENUBAR, RUNS, TOOLS, ConfigError, context_of, load, notify, read_json, validate, write_json
+from .base import CACHE, CONFIG, MENUBAR, RUNS, TOOLS, ConfigError, check_account, context_of, load, notify, read_json, validate, write_json
 from .tools import REGISTRY, binary, tool_of
 
 
@@ -73,7 +74,7 @@ def cmd_init(a) -> int:
     if not a.yes and _ask(L("Add them? (Y/n)"), "y").lower() != "y":
         return 0
     print("\n".join(install.apply(cfg, True)))
-    print(L("\nWhat is left\n 1. Add to ~/.zshrc or ~/.bashrc: eval \"$(limithop shell-init)\""))
+    print(L("\nWhat is left\n 1. Add to ~/.zshrc or ~/.bashrc: eval \"$(PYTHONPATH= limithop shell-init)\""))
     if any(x["tool"] == "codex" for x in cfg["accounts"].values()):
         print(L(" 2. Open codex and trust the limithop hooks in /hooks (Codex skips new hooks until you do)"))
     print(L(" Optional: limithop mcp install, to ask for usage or a hop in the chat"))
@@ -102,8 +103,19 @@ def cmd_uninstall(a) -> int:
 
 def cmd_shell(a) -> int:
     """Turn account names into commands, dropping any alias of the same name."""
+    start = install.invocation()
+    package = len(start) > 1  # Its console script follows PYTHONPATH, so go around it here as well.
+    run = " ".join(map(shlex.quote, start)) if package else "command limithop"
+
+    def define(name, body):
+        print("unalias %s 2>/dev/null; eval %s" % (name, shlex.quote('%s() { %s "$@"; }' % (name, body))))
+    if package:
+        define("limithop", run)
     for n in load()["accounts"]:
-        print("unalias %s 2>/dev/null; eval '%s() { command limithop run %s -- \"$@\"; }'" % (n, n, n))
+        if package and n == "limithop":  # It would replace the function above.
+            print(L("[limithop] No shell command for the account limithop, the name is taken. Use: limithop run limithop"), file=sys.stderr)
+            continue
+        define(n, "%s run %s --" % (run, n))
     return 0
 
 
@@ -144,44 +156,50 @@ def cmd_menubar(a) -> int:
     title = []
     for n, x in cfg["accounts"].items():
         u = core.usage(n, cache)
-        title.append({"codex": "x", "agy": "g"}.get(x["tool"], "") + (ansi(u["main"]) if u else "-"))
+        title.append({"codex": "x", "agy": "g"}.get(x["tool"], "") + (ansi(u["main"]) if u and u["main"] is not None else "-"))
     show, icon = cfg["menubar"], ""
     if show != "numbers":  # A template image follows the light or dark menu bar.
         png = (Path(__file__).parent / "icon.png").read_bytes()
         icon = " templateImage=%s width=18 height=18" % base64.b64encode(png).decode()
     print(("" if show == "logo" else " ".join(title)) + " | ansi=true font=Menlo size=11%s\n---" % icon)
-    exe = install.executable()
+    exe, *pre = install.invocation()
     apps = launch.available(cfg) if sys.platform == "darwin" else []
     folders = launch.recent(cfg) if apps else {}
     for n, x in cfg["accounts"].items():
         e = cache.get(n) or {}
-        print("%s   %s | size=13 refresh=true" % (n, x.get("email", x["tool"]).split("@")[0]))
-        for r in e.get("rows") or []:
+        print("%s   %s | size=13 refresh=true" % (n, _plain((x.get("email") or x["tool"]).split("@")[0])))
+        for r in (core.usage(n, cache) or {}).get("limits", []):
             p, k = r["used"], min(20, round(r["used"] / 5))
             col = "#ff453a" if p >= cfg["switch"] else "#ff9f0a" if p >= cfg["warn"] - 10 else "#30d158"
             print("%-11s %s%s %3d%%  %s | font=Menlo size=12 trim=false color=%s refresh=true" % (
-                r["name"], "█" * k, "░" * (20 - k), p, "~ " + r["resets"] if r["resets"] else "", col))
+                _plain(r["name"]), "█" * k, "░" * (20 - k), p, "~ " + _plain(r["resets"]) if r["resets"] else "", col))
         if e.get("failed") or not e.get("rows"):
             print(L("Lookup failed: check login | size=12 color=#ff9f0a refresh=true"))
         if apps:
             print(L("Open a new session"))
             for text, folder in [(launch.short(f), f) for f in folders[n]] + [(L("Home folder"), str(Path.home()))]:
-                _item(exe, 1, text, "open", n, "--cwd", folder, extra="terminal=false")
+                _item(exe, 1, text, "open", n, "--cwd", folder, pre=pre, extra="terminal=false")
         print("---")
     print(L("Updated %s · Refresh now | refresh=true") % time.strftime("%H:%M"))
-    _menubar_settings(cfg, exe, apps)
+    _menubar_settings(cfg, functools.partial(_item, exe, pre=pre), apps)
     return 0
 
 
-def _item(exe, depth, text, *args, checked=False, extra="terminal=false refresh=true") -> None:
-    text = text.replace("|", "/")
+def _plain(text) -> str:
+    """Text for a menu line: "|" starts its parameters and a line break starts another line."""
+    return "".join(" " if launch.control(c) else c for c in str(text).replace("|", "/"))
+
+
+def _item(exe, depth, text, *args, pre=(), checked=False, extra="terminal=false refresh=true") -> None:
+    args = [str(x) for x in (*pre, *args)]
+    if any(c == '"' or launch.control(c) for x in args for c in x):
+        return  # A value that cannot be quoted could add parameters such as bash=, so leave the item out.
+    text = _plain(text)
     params = " ".join('param%d="%s"' % (i, x) for i, x in enumerate(args, 1))
     print("%s%s | bash=\"%s\" %s %s%s" % ("--" * depth, text, exe, params, extra, " checked=true" if checked else ""))
 
 
-def _menubar_settings(cfg, exe, apps) -> None:
-    item = functools.partial(_item, exe)
-
+def _menubar_settings(cfg, item, apps) -> None:
     def toggle(depth, text, key, on):
         item(depth, text, "config", "set", key, "off" if on else "on", checked=on)
     print("---")
@@ -199,7 +217,7 @@ def _menubar_settings(cfg, exe, apps) -> None:
             item(1, {"iterm": "iTerm2", "herdr": "Herdr", "terminal": "Terminal"}.get(v, v), "config", "set", "launcher", v,
                  checked=v == launch.default(cfg))
     for c in settings.view(cfg)["contexts"]:
-        print(L("%s: where to hop automatically") % c["label"].replace("|", "/"))
+        print(L("%s: where to hop automatically") % _plain(c["label"]))
         for x in c["choices"]:
             toggle(1, x["label"], "auto.%s.%s" % (c["name"], x["id"]), x["id"] in c["auto"])
     print(L("Open config file | bash=/usr/bin/open param1=-t param2=\"%s\" terminal=false") % CONFIG)
@@ -221,10 +239,43 @@ def cmd_run(a) -> int:
     if os.name == "nt":
         raise ConfigError(L("Automatic switching does not work on Windows yet. Run it inside WSL."))
     from .run import run
-    cfg = load()
+    try:
+        cfg = load()
+    except Exception as e:
+        return _run_unsupervised(a, e)
     if a.account not in cfg["accounts"]:
         raise ConfigError(L("Unknown account: %s (available: %s)") % (a.account, ", ".join(cfg["accounts"])))
     return run(cfg, a.account, a.args)
+
+
+def _run_unsupervised(a, why) -> int:
+    """`limithop run` stands in for the user's command, so a broken config must not take the tool away.
+    Only with an account entry that is sound as written: never start with another login than the configured one."""
+    raw = read_json(CONFIG)
+    accounts = raw.get("accounts") if isinstance(raw, dict) else None
+    acc = accounts.get(a.account) if isinstance(accounts, dict) else None
+    try:
+        check_account(a.account, acc)
+        sound = True
+    except ConfigError:
+        sound = False
+    if sound:
+        print("limithop: %s" % why, file=sys.stderr)
+        tool = REGISTRY[acc["tool"]]
+        try:
+            tool.prepare(acc)  # Checks the login like a supervised run does.
+        except (ConfigError, OSError) as e:
+            why = e
+        else:
+            print(L("[limithop] Starting %s without supervision (no hopping) until the config is fixed.") % a.account, file=sys.stderr, flush=True)
+            argv = tool.argv(acc, a.args)
+            try:
+                os.execvpe(argv[0], argv, tool.env(acc))
+            except OSError as e:
+                raise ConfigError(L("Could not start %s: %s") % (a.account, e))
+    named = acc.get("tool") if isinstance(acc, dict) else None
+    name = named if named in TOOLS else a.account if a.account in TOOLS else "claude"
+    raise ConfigError("%s\n%s" % (why, L("To start the tool without limithop, with its default login: command %s") % name))
 
 
 def cmd_open(a) -> int:
@@ -320,7 +371,7 @@ def cmd_doctor(a) -> int:
         show(bool(binary(t)), L("%s installed") % t, L("install %s or remove it from the config") % t)
     show(bool(shutil.which("ps")), L("ps command"), L("install procps (automatic switching needs it)"))
     for p, ok in install.installed(cfg).items():
-        show(ok, L("hook %s") % p, L("run limithop init again"))
+        show(ok, L("hook %s") % p, L("run limithop init again (and limithop mcp install, if you use it)"))
     cache = core.refresh(cfg)
     for n in cfg["accounts"]:
         e = cache.get(n) or {}
@@ -361,7 +412,7 @@ def main(argv=None) -> int:
     s.add_argument("--cached", action="store_true", help=L("do not look up fresh values"))
     s.add_argument("--cwd")
     cmd("doctor", cmd_doctor, L("check the installation"))
-    cmd("shell-init", cmd_shell, L("print shell commands: eval \"$(limithop shell-init)\""))
+    cmd("shell-init", cmd_shell, L("print shell commands: eval \"$(PYTHONPATH= limithop shell-init)\""))
     cmd("menubar", cmd_menubar, L("output for SwiftBar and xbar"))
     s = cmd("config", cmd_config, L("show the config, or set <key> <value>"))
     s.add_argument("action", choices=("show", "set"))

@@ -5,9 +5,7 @@ import copy
 import json
 
 from .i18n import L, language
-from .base import CONFIG, MENUBAR, SESSIONS, ConfigError, load, read_json, validate, write_json
-
-ON, OFF = ("on", "true", "1"), ("off", "false", "0")
+from .base import CONFIG, MENUBAR, OFF, ON, SESSIONS, ConfigError, load, read_json, validate, write_json
 
 
 def _bool(v: str) -> bool:

@@ -3,14 +3,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import shutil
+import site
 import subprocess
+import sysconfig
 import time
 import sys
 from pathlib import Path
 
 from .i18n import L
 from .base import HOME, STATE_DIR, read_json, real, write_json
+from .boot import CODE
 from .tools import REGISTRY, binary
 
 EVENTS = {"claude": ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure"),
@@ -19,16 +24,39 @@ EVENTS = {"claude": ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure"),
 
 
 def executable() -> Path:
-    """Hooks and menu bars run with a short PATH, so use an absolute path."""
-    exe = HOME / ".local/bin/limithop"
-    for p in (exe, Path(sys.executable).parent / "limithop"):  # install.sh, uv and pipx; a plain virtualenv
-        if p.exists():
-            return p
-    return Path(__file__).resolve().parents[2] / "bin/limithop"
+    """The launcher of this checkout, through the link install.sh made if that link leads here.
+
+    Hooks and menu bars run with a short PATH, so it is an absolute path.
+    """
+    own = Path(__file__).resolve().parents[2] / "bin/limithop"
+    link = HOME / ".local/bin/limithop"  # Another install may have put its own command there.
+    return link if link.exists() and link.resolve() == own else own
+
+
+def invocation() -> list[str]:
+    """What hooks, the MCP server, menu items and new sessions run.
+
+    A checkout has bin/limithop, which starts Python isolated. The script that uv, pipx and pip make for a package
+    does not (it follows PYTHONPATH, where an empty entry means the current folder), so start Python ourselves.
+    """
+    package = Path(__file__).resolve().parents[1]
+    if (package.parent / "bin/limithop").exists():
+        return [str(executable())]
+    start = [sys.executable, "-I", "-B", "-X", "utf8"]  # Not resolved: that would leave the virtualenv.
+    if sys.platform == "darwin" and sysconfig.get_config_var("PYTHONFRAMEWORK"):  # These are read even with -I.
+        start = ["/usr/bin/env", "-u", "PYTHONEXECUTABLE", "-u", "__PYVENV_LAUNCHER__", *start]
+    if package in {Path(p).resolve() for p in site.getsitepackages()}:
+        return start + ["-m", "limithop"]
+    return start + ["-c", CODE, str(Path(__file__).absolute().parents[1])]  # pip --user or --target
 
 
 def command(tool: str) -> str:
-    return '"%s" hook %s' % (executable(), tool)
+    argv = invocation()
+    if len(argv) == 1:  # Unchanged for a checkout.
+        return '"%s" hook %s' % (argv[0], tool)
+    if argv[-2:] == ["-m", "limithop"]:  # -m loads runpy before the cache is on, at every start on Apple's Python.
+        argv[-2:] = ["-c", "import sys; from limithop.boot import start; sys.exit(start())"]
+    return " ".join(map(shlex.quote, [*argv, "hook", tool]))
 
 
 def targets(cfg: dict) -> list[tuple[str, Path]]:
@@ -41,34 +69,52 @@ def targets(cfg: dict) -> list[tuple[str, Path]]:
     return [(t, Path(p)) for t, p in out]
 
 
+# Only the forms limithop has written: "…/limithop" hook (a checkout, and every install up to 0.1.1) and the
+# isolated start of a package. Another command that merely mentions limithop is the user's.
+OURS = re.compile(r"""^"[^\n]*/limithop" hook (?:claude|codex|agy)$"""
+                  r"""|from limithop\.boot import start; sys\.exit\(start\(\)\)'.* hook (?:claude|codex|agy)$""", re.S)
+
+
 def _ours(h) -> bool:
-    c = h.get("command", "") if isinstance(h, dict) else ""
-    return "limithop" in c and " hook " in c
+    return isinstance(h, dict) and bool(OURS.search(str(h.get("command") or "")))
 
 
 def strip(tool: str, data: dict) -> dict:
     if tool == "agy":
         return {k: v for k, v in data.items() if k != "limithop"}
+    events = data.get("hooks")
+    if not isinstance(events, dict):  # Nothing of ours in there. Whatever it is stays as it is.
+        return data
     hooks = {}
-    for ev, groups in (data.get("hooks") or {}).items():
+    for ev, groups in events.items():
+        if not isinstance(groups, list):
+            hooks[ev] = groups
+            continue
         kept = []
         for g in groups:
-            rest = [h for h in g.get("hooks", []) if not _ours(h)]
-            if rest or not g.get("hooks"):
-                kept.append(dict(g, hooks=rest) if "hooks" in g else g)
+            inner = g.get("hooks") if isinstance(g, dict) else None
+            if not isinstance(inner, list):
+                kept.append(g)
+                continue
+            rest = [h for h in inner if not _ours(h)]
+            if rest or not inner:
+                kept.append(dict(g, hooks=rest))
         if kept:
             hooks[ev] = kept
-    out = {k: v for k, v in data.items() if k != "hooks"}
-    return dict(out, hooks=hooks) if hooks or "hooks" in data else out
+    return dict(data, hooks=hooks)
 
 
 def add(tool: str, data: dict) -> dict:
     data, h = strip(tool, data), {"type": "command", "command": command(tool), "timeout": 20}
     if tool == "agy":
         return dict(data, **{"limithop": {ev: [h] for ev in EVENTS[tool]}})
-    hooks = dict(data.get("hooks") or {})
+    events = data.get("hooks")
+    if events is not None and not isinstance(events, dict):
+        return data
+    hooks = dict(events or {})
     for ev in EVENTS[tool]:
-        hooks[ev] = hooks.get(ev, []) + [{"hooks": [h]}]
+        if isinstance(hooks.get(ev, []), list):
+            hooks[ev] = hooks.get(ev, []) + [{"hooks": [h]}]
     return dict(data, hooks=hooks)
 
 
@@ -87,11 +133,14 @@ def apply(cfg: dict, install: bool) -> list[str]:
     for tool, path in ((t, Path(p)) for t, p in sorted(places)):
         if not install and not path.exists():
             continue
-        raw = path.read_text(encoding="utf-8") if path.exists() else ""
         try:
+            raw = path.read_text(encoding="utf-8") if path.exists() else ""
             old = json.loads(raw) if raw.strip() else {}
-        except ValueError:
+        except ValueError:  # Also text that is not UTF-8.
             done.append(L("Skipped (invalid JSON): %s") % path)
+            continue
+        if not isinstance(old, dict) or tool != "agy" and old.get("hooks") is not None and not isinstance(old["hooks"], dict):
+            done.append(L("Skipped (unexpected format): %s") % path)
             continue
         new = add(tool, old) if install else strip(tool, old)
         if new == old:
@@ -117,7 +166,11 @@ def apply(cfg: dict, install: bool) -> list[str]:
 def installed(cfg: dict) -> dict:
     out = {}
     for tool, path in targets(cfg):
-        out[str(path)] = path.exists() and command(tool) in json.dumps(json.loads(path.read_text() or "{}"), ensure_ascii=False).replace('\\"', '"')
+        want = json.dumps(command(tool), ensure_ascii=False)  # As it appears in the file, quotes and all.
+        try:
+            out[str(path)] = want in json.dumps(json.loads(path.read_text(encoding="utf-8") or "{}"), ensure_ascii=False)
+        except (OSError, ValueError):  # Missing or unreadable: doctor says so.
+            out[str(path)] = False
     return out
 
 
@@ -128,7 +181,8 @@ def mcp(cfg: dict, install: bool) -> list[str]:
         return done
     for tool, acc in {(a["tool"], REGISTRY[a["tool"]].home(a)): a for a in cfg["accounts"].values()}.items():
         t, scope = REGISTRY[tool[0]], ["-s", "user"] if tool[0] == "claude" else []
-        sep = [] if t.name == "agy" else ["--"]
+        argv = invocation()
+        sep = [] if t.name == "agy" and len(argv) == 1 else ["--"]  # agy needs it before arguments that start with -
 
         def call(*args):
             try:
@@ -138,7 +192,7 @@ def mcp(cfg: dict, install: bool) -> list[str]:
                 return False
         ok = call("remove", *scope, "limithop")  # Claude refuses to add a name twice.
         if install:
-            ok = call("add", *scope, "limithop", *sep, str(executable()), "mcp")
+            ok = call("add", *scope, "limithop", *sep, *argv, "mcp")
         done.append("%s: %s (%s)" % ((L("MCP server added") if install else L("MCP server removed")) if ok else L("MCP server unchanged"), t.name, tool[1]))
     if install:
         write_json(marker, True)

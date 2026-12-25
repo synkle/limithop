@@ -41,8 +41,8 @@ MESSAGES = {
         "\n훅을 추가할 파일(기존 훅은 그대로 두고 원본은 백업합니다):",
     "Add them? (Y/n)":
         "추가할까요? (Y/n)",
-    "\nWhat is left\n 1. Add to ~/.zshrc or ~/.bashrc: eval \"$(limithop shell-init)\"":
-        "\n남은 일\n 1. 셸 설정(~/.zshrc 또는 ~/.bashrc)에 추가: eval \"$(limithop shell-init)\"",
+    "\nWhat is left\n 1. Add to ~/.zshrc or ~/.bashrc: eval \"$(PYTHONPATH= limithop shell-init)\"":
+        "\n남은 일\n 1. 셸 설정(~/.zshrc 또는 ~/.bashrc)에 추가: eval \"$(PYTHONPATH= limithop shell-init)\"",
     " 2. Open codex and trust the limithop hooks in /hooks (Codex skips new hooks until you do)":
         " 2. codex 를 열어 /hooks 에서 limithop 훅을 신뢰로 표시(Codex 는 승인 전까지 새 훅을 실행하지 않습니다)",
     " Check: limithop doctor":
@@ -119,8 +119,8 @@ MESSAGES = {
         "procps 를 설치하세요(없으면 자동 전환이 동작하지 않습니다)",
     "hook %s":
         "훅 %s",
-    "run limithop init again":
-        "limithop init 을 다시 실행하세요",
+    "run limithop init again (and limithop mcp install, if you use it)":
+        "limithop init 을 다시 실행하세요 (MCP 를 쓰면 limithop mcp install 도)",
     "%s usage lookup":
         "%s 사용량 조회",
     "log in to this account again":
@@ -149,8 +149,8 @@ MESSAGES = {
         "새로 조회하지 않음",
     "check the installation":
         "설치 상태 점검",
-    "print shell commands: eval \"$(limithop shell-init)\"":
-        "셸 명령 만들기: eval \"$(limithop shell-init)\"",
+    "print shell commands: eval \"$(PYTHONPATH= limithop shell-init)\"":
+        "셸 명령 만들기: eval \"$(PYTHONPATH= limithop shell-init)\"",
     "output for SwiftBar and xbar":
         "SwiftBar·xbar 출력",
     "show the config, or set <key> <value>":
@@ -171,6 +171,8 @@ MESSAGES = {
         "%s 로 인계",
     "Continue with another account, %s":
         "다른 계정 %s 로 계속",
+    "[limithop] No shell command for the account limithop, the name is taken. Use: limithop run limithop":
+        "[limithop] limithop 계정은 셸 명령을 만들지 않습니다(이름이 겹칩니다). limithop run limithop 을 쓰세요",
     "[hidden]":
         "[가림]",
     "# Handoff: %s":
@@ -211,6 +213,8 @@ MESSAGES = {
         "%s %s %d%% 사용. %d%%부터 전환하거나 인계 메모를 남깁니다.",
     "AI usage: ":
         "AI 사용량: ",
+    "Skipped (unexpected format): %s":
+        "건너뜀(형식이 예상과 다름): %s",
     "Skipped (invalid JSON): %s":
         "건너뜀(JSON 오류): %s",
     "Unchanged: %s":
@@ -325,4 +329,48 @@ MESSAGES = {
         "launchers 는 이름(글자·숫자·-·_)과 명령의 짝이어야 합니다.",
     "Unknown launcher: %s":
         "알 수 없는 런처입니다: %s",
+    "The config must be a JSON object.":
+        "설정은 JSON 객체여야 합니다.",
+    "%s: an account must be a JSON object.":
+        "%s: 계정은 JSON 객체여야 합니다.",
+    "fallback_model maps a tool to a model name.":
+        "fallback_model 은 도구와 모델 이름의 짝이어야 합니다.",
+    "contexts maps a name to a JSON object.":
+        "contexts 는 이름과 JSON 객체의 짝이어야 합니다.",
+    "%s: %s must be a list of text.":
+        "%s: %s 는 문자열 목록이어야 합니다.",
+    "%s: %s %d%% used. Could not save the handoff memo. If you get stuck, run limithop next.":
+        "%s: %s %d%% 사용. 인계 메모를 저장하지 못했습니다. 막히면 limithop next 를 실행하세요.",
+    "[limithop] Could not share the main profile with this account (%s).":
+        "[limithop] 기본 프로필을 이 계정과 공유하지 못했습니다 (%s).",
+    "[limithop] Starting %s without supervision (no hopping) until the config is fixed.":
+        "[limithop] 설정을 고칠 때까지 %s 를 감시 없이 실행합니다 (전환 안 함).",
+    "To start the tool without limithop, with its default login: command %s":
+        "limithop 없이 기본 로그인으로 도구를 실행하려면: command %s",
+    "[limithop] Could not create the run folder (%s). Starting without automatic switching.":
+        "[limithop] 실행 폴더를 만들지 못했습니다 (%s). 자동 전환 없이 시작합니다.",
+    "Could not hop (%s).":
+        "전환하지 못했습니다 (%s).",
+    "warn, switch and countdown must be numbers.":
+        "warn, switch, countdown 은 숫자여야 합니다.",
+    "auto_switch must be true or false.":
+        "auto_switch 는 true 또는 false 여야 합니다.",
+    "handoff_dir must be text.":
+        "handoff_dir 은 문자열이어야 합니다.",
+    "%s: dir and email must be text, and args a list of text.":
+        "%s: dir 과 email 은 문자열, args 는 문자열 목록이어야 합니다.",
+    "limithop did not hop to %s":
+        "limithop 이 %s 로 전환하지 않았습니다",
+    "The config changed. Type your prompt again; it is also shown when this session ends.":
+        "설정이 바뀌었습니다. 요청을 다시 입력하세요. 세션이 끝날 때도 보여 드립니다.",
+    "The config changed. This session stays.":
+        "설정이 바뀌었습니다. 이 세션을 그대로 씁니다.",
+    "Cannot open a folder with control characters in its name: %s":
+        "이름에 제어 문자가 있는 폴더는 열 수 없습니다: %s",
+    "Not listed: this repository could not be checked safely.":
+        "표시 안 함: 이 저장소를 안전하게 확인할 수 없었습니다.",
+    "Not listed: this repository has filters of its own.":
+        "표시 안 함: 이 저장소에 자체 필터가 있습니다.",
+    "[limithop] Could not check codex (%s). This Codex session may not be able to hop.":
+        "[limithop] codex 를 확인하지 못했습니다 (%s). 이 Codex 세션은 전환이 안 될 수 있습니다.",
 }

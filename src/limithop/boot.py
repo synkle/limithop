@@ -8,6 +8,9 @@ import os
 import stat
 import sys
 
+# For `python -I -c` with the folder that holds the package as the first argument.
+CODE = "import sys; p = sys.argv.pop(1); p in sys.path or sys.path.insert(0, p); from limithop.boot import start; sys.exit(start())"
+
 
 def private_cache(home, create=True):
     """home/.local/state/limithop/pycache, or None if it cannot be trusted. Never anywhere else."""
@@ -44,8 +47,8 @@ def private_cache(home, create=True):
 
 
 def survive_damage():
-    """Python rebuilds a cached file whose header is wrong, but a truncated one (full disk, size limit) fails at
-    every start. Delete such a file and compile again. Raises if this Python has no such internals.
+    """Python rebuilds a cached file whose header is wrong, but one with a damaged body (full disk, size limit)
+    fails at every start. Delete such a file and compile again. Raises if this Python has no such internals.
     """
     from _frozen_importlib_external import SourceFileLoader, cache_from_source  # In memory, not from the cache.
     load, _, _ = SourceFileLoader.get_code, SourceFileLoader.get_data, SourceFileLoader.source_to_code
@@ -53,7 +56,7 @@ def survive_damage():
     def get_code(self, name):
         try:
             return load(self, name)
-        except (EOFError, ValueError, TypeError):
+        except Exception:  # Damage ends in many ways: EOFError, ValueError, TypeError, ImportError, SystemError.
             path = self.get_filename(name)
             try:
                 os.unlink(cache_from_source(path))

@@ -9,7 +9,8 @@ _table = None
 def language() -> str:
     """LIMITHOP_LANG, then "lang" in the config, then the locale. Menu bars and hooks often run without a locale."""
     from .base import CONFIG, read_json
-    raw = os.environ.get("LIMITHOP_LANG") or (read_json(CONFIG, {}) or {}).get("lang")
+    cfg = read_json(CONFIG, {})  # May be anything while the user is editing it.
+    raw = os.environ.get("LIMITHOP_LANG") or (cfg.get("lang") if isinstance(cfg, dict) else None)
     raw = raw or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
     return "ko" if str(raw).lower().startswith("ko") else "en"
 

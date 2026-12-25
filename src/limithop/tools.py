@@ -209,7 +209,10 @@ class Claude(Tool):
         return why
 
     def prepare(self, acc):
-        self.share(acc)
+        try:
+            self.share(acc)
+        except OSError as e:  # Shared settings are a convenience. The tool can start without them.
+            print(L("[limithop] Could not share the main profile with this account (%s).") % e)
         want = acc.get("email")
         if want and self.email(acc) != want:
             print(L("[%s] Login needed. Log in to this account in the browser.") % want, flush=True)
@@ -231,9 +234,10 @@ class Claude(Tool):
 
     @staticmethod
     def _reset(t):  # "Mar 10 at 9pm" -> "03/10 21:00"; unknown formats stay as they are.
-        for f in ("%b %d at %I%p", "%b %d at %I:%M%p"):
+        # Claude adds the year to a date in another year: "Jan 1, 2027 at 9am". Without it, 2000 allows Feb 29.
+        for text, f in [x for at in ("%I%p", "%I:%M%p") for x in (("2000 " + t, "%Y %b %d at " + at), (t, "%b %d, %Y at " + at))]:
             try:
-                return datetime.strptime("2000 " + t, "%Y " + f).strftime("%m/%d %H:%M")
+                return datetime.strptime(text, f).strftime("%m/%d %H:%M")
             except ValueError:
                 pass
         return t
@@ -325,8 +329,9 @@ class Codex(Tool):
     def supervised_args(self):
         """In the shared background server, hooks run in a process unrelated to this run and could not request a switch."""
         try:
-            h = subprocess.run([binary("codex") or "codex", "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10).stdout
-        except (OSError, subprocess.TimeoutExpired):
+            h = subprocess.run([binary("codex") or "codex", "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(L("[limithop] Could not check codex (%s). This Codex session may not be able to hop.") % e)
             return []
         return ["--no-daemon"] if "--no-daemon" in h else []
 

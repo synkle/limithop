@@ -83,7 +83,7 @@ Then run `limithop init --yes` again, which adds the hooks for the new profiles.
 With the user's permission, add this line once to `~/.zshrc` (zsh) or `~/.bashrc` (bash):
 
 ```sh
-eval "$(limithop shell-init)"
+eval "$(PYTHONPATH= limithop shell-init)"
 ```
 
 Hopping only works in sessions started after this, from a new terminal, with the account names as commands (`claude`, `codex`, `agy`, `claude-work` …).
@@ -128,7 +128,7 @@ Tell the user:
 | Warnings only | `limithop config set auto_switch off` |
 | To allow or forbid a stop | `limithop config set auto.<context>.<account> on` or `off` (ask first for `on`) |
 | To continue an old session | They run `limithop next` in that folder: it asks questions, so you cannot run it for them |
-| To update | `uv tool upgrade limithop`, or `git -C ~/limithop pull` |
+| To update | `git -C ~/limithop pull`, or `uv tool upgrade limithop` (`pipx upgrade limithop`) followed by `limithop init --yes`, `limithop mcp install` if they use the MCP server, and, with their permission, the shell line of step 5 if theirs is older. Codex users trust the hooks in `/hooks` again. Then a new terminal, and restart open sessions |
 | To remove it | `limithop uninstall`, then delete the `shell-init` line |
 
 More detail: [README](../README.md).

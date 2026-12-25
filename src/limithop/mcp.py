@@ -41,7 +41,7 @@ def _run():
     table = hook._processes()
     for d in RUNS.glob("*"):
         run, child, ses = (read_json(d / n, {}) or {} for n in ("run.json", "child.json", "session.json"))
-        if run and child.get("launch") == ses.get("launch") == run.get("launch") and hook._direct(child["pid"], table=table):
+        if run and hook.alive(run) and child.get("launch") == ses.get("launch") == run.get("launch") and hook._direct(child["pid"], table=table):
             return d, run, ses
     return None
 
@@ -120,7 +120,7 @@ def hop(cfg, args):
     if not stop:
         raise ConfigError("Cannot hop to %s. Allowed stops with room: %s" % (to, ", ".join(map(_to, stops))))
     d, run, _ = found
-    write_json(d / "asked.json", {"launch": run["launch"], "option": stop, "prompt": str(args.get("next") or "")})
+    write_json(d / "asked.json", {"launch": run["launch"], "option": stop, "prompt": core.mask(str(args.get("next") or ""))})  # Written by the agent, not the user.
     return {"next": stop["label"], "note": "The hop starts when your answer ends. End your turn now."}
 
 

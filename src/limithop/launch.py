@@ -7,11 +7,12 @@ import re
 import shlex
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 
 from .i18n import L
 from .base import HOME, SESSIONS, STATE_DIR, ConfigError, context_of, read_json, real
-from .install import executable
+from .install import invocation
 from .tools import binary, tool_of
 
 BUILTIN = ("iterm", "herdr", "terminal")  # Also the order of the automatic choice.
@@ -20,6 +21,14 @@ APP_DIRS = ("/Applications", str(HOME / "Applications"), "/System/Applications/U
 SHOWN = 5      # Recent folders per account.
 BUDGET = 0.2   # Seconds spent reading session records, so the menu stays quick.
 THROWAWAY = ("/private/tmp", "/private/var/folders", "/tmp", str(HOME / "Library"))  # Scratch folders of tools and apps.
+
+
+BIDI = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"  # They reorder what is shown.
+
+
+def control(c: str) -> bool:
+    """A character that could start a new menu line, act as a key press or disguise a name. Joiners (emoji, ZWNJ) are fine."""
+    return unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") or c in BIDI
 
 
 def _installed(name: str) -> bool:
@@ -43,7 +52,7 @@ def _applescript(s: str) -> str:
 
 def commands(cfg: dict, name: str, account: str, cwd: str) -> list:
     """What to run for this launcher: argument lists, or one shell line for a user's own template."""
-    cmd = "cd %s && %s run %s" % (shlex.quote(cwd), shlex.quote(str(executable())), shlex.quote(account))
+    cmd = "cd %s && %s" % (shlex.quote(cwd), " ".join(map(shlex.quote, [*invocation(), "run", account])))
     template = cfg["launchers"].get(name)
     if template:
         values = {"cmd": cmd, "cwd": cwd, "account": account}
@@ -66,6 +75,8 @@ def open_session(cfg: dict, account: str, cwd: str, name: str | None = None) -> 
     cwd = os.path.abspath(os.path.expanduser(cwd))
     if not os.path.isdir(cwd):
         raise ConfigError(L("No such folder: %s") % cwd)
+    if any(map(control, cwd)):  # The terminal would read them as keys.
+        raise ConfigError(L("Cannot open a folder with control characters in its name: %s") % ascii(cwd))
     name, names = name or default(cfg), available(cfg)
     if name not in names:
         raise ConfigError(L("Cannot open with %s (available: %s)") % (name or "-", ", ".join(names) or "-"))
@@ -103,8 +114,8 @@ def recent(cfg: dict) -> dict[str, list[str]]:
     def ok(folder):
         if folder not in usable:
             path = real(folder)
-            usable[folder] = os.path.isdir(folder) and path not in ("/", real(str(HOME))) and '"' not in folder \
-                and "\n" not in folder and not any(path == p or path.startswith(p + os.sep) for p in skip)
+            usable[folder] = os.path.isdir(folder) and path not in ("/", real(str(HOME))) and not any(c in '"|' or control(c) for c in folder) \
+                and not any(path == p or path.startswith(p + os.sep) for p in skip)
         return usable[folder]
 
     own: dict = {}

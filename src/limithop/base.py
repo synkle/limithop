@@ -19,6 +19,7 @@ SESSIONS = STATE_DIR / "sessions"
 RUNS = STATE_DIR / "runs"
 TOOLS = ("claude", "codex", "agy")
 MENUBAR = ("numbers", "logo", "both")
+ON, OFF = ("on", "true", "1"), ("off", "false", "0")
 DEFAULTS = {"menubar": "numbers", "warn": 80, "switch": 90, "auto_switch": True, "countdown": 10,
             "fallback_model": {"claude": "opus"}, "launcher": "", "launchers": {}, "handoff_dir": str(STATE_DIR / "handoff/{context}"), "contexts": {}}
 
@@ -46,7 +47,8 @@ def write_json(path, data, mode: int | None = 0o600) -> None:
         mode = target.stat().st_mode & 0o777 if target.exists() else 0o600
     fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix="." + target.name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        # A lone surrogate (from a prompt or a path) becomes a valid JSON escape instead of an error.
+        with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as f:
             f.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         os.chmod(tmp, mode)
         os.replace(tmp, target)
@@ -55,7 +57,23 @@ def write_json(path, data, mode: int | None = 0o600) -> None:
         raise
 
 
+def _texts(x) -> bool:
+    return isinstance(x, list) and all(isinstance(v, str) for v in x)
+
+
+def check_account(name: str, a) -> None:
+    """Also decides whether a config that is broken elsewhere may still start this account."""
+    if not isinstance(a, dict):
+        raise ConfigError(L("%s: an account must be a JSON object.") % name)
+    if a.get("tool") not in TOOLS:
+        raise ConfigError(L("%s: tool must be one of %s.") % (name, ", ".join(TOOLS)))
+    if not all(a.get(k) is None or isinstance(a[k], str) for k in ("dir", "email")) or not _texts(a.get("args", [])):
+        raise ConfigError(L("%s: dir and email must be text, and args a list of text.") % name)
+
+
 def validate(raw: dict) -> dict:
+    if not isinstance(raw, dict):
+        raise ConfigError(L("The config must be a JSON object."))
     cfg = dict(DEFAULTS, **raw)
     if cfg["menubar"] not in MENUBAR:
         raise ConfigError(L("menubar must be one of %s.") % ", ".join(MENUBAR))
@@ -65,13 +83,28 @@ def validate(raw: dict) -> dict:
     for name, a in acc.items():
         if not name.replace("-", "").replace("_", "").isalnum() or name == "model":
             raise ConfigError(L("Account names may only use letters, digits, - and _, and cannot be 'model': %s") % name)
-        if a.get("tool") not in TOOLS:
-            raise ConfigError(L("%s: tool must be one of %s.") % (name, ", ".join(TOOLS)))
+        check_account(name, a)
     own = cfg["launchers"]
     if not isinstance(own, dict) or not all(n.replace("-", "").replace("_", "").isalnum() and isinstance(v, str) and v for n, v in own.items()):
         raise ConfigError(L("launchers maps a name (letters, digits, - and _) to a command."))
     if cfg["launcher"] not in ("", "iterm", "herdr", "terminal", *own):
         raise ConfigError(L("Unknown launcher: %s") % cfg["launcher"])
+    if any(type(cfg[k]) not in (int, float) for k in ("warn", "switch", "countdown")):
+        raise ConfigError(L("warn, switch and countdown must be numbers."))
+    cfg["countdown"] = max(cfg["countdown"], 0)  # A negative one used to mean no wait.
+    switch_on = str(cfg["auto_switch"]).lower()  # 0, 1 and the words of config set; "off" used to count as on.
+    if switch_on not in ON + OFF:
+        raise ConfigError(L("auto_switch must be true or false."))
+    cfg["auto_switch"] = switch_on in ON
+    if cfg["handoff_dir"] is None:
+        cfg["handoff_dir"] = DEFAULTS["handoff_dir"]
+    if not isinstance(cfg["handoff_dir"], str):
+        raise ConfigError(L("handoff_dir must be text."))
+    fb = cfg["fallback_model"] = {} if cfg["fallback_model"] is None else cfg["fallback_model"]
+    if not isinstance(fb, dict) or not all(not v or isinstance(v, str) for v in fb.values()):
+        raise ConfigError(L("fallback_model maps a tool to a model name."))
+    if not isinstance(cfg["contexts"], dict) or not all(isinstance(c, dict) for c in cfg["contexts"].values()):
+        raise ConfigError(L("contexts maps a name to a JSON object."))
     if not 0 < cfg["warn"] <= cfg["switch"] <= 100:
         raise ConfigError(L("Thresholds must satisfy 0 < warn <= switch <= 100."))
     for name, c in cfg["contexts"].items():
@@ -79,6 +112,10 @@ def validate(raw: dict) -> dict:
         c.setdefault("paths", [])
         c.setdefault("accounts", [])
         c.setdefault("auto", ["model"])
+        for key in ("paths", "accounts", "auto"):
+            # A string would be read letter by letter, and "~" would pull the whole home folder into this context.
+            if not _texts(c[key]):
+                raise ConfigError(L("%s: %s must be a list of text.") % (name, key))
         unknown = [x for x in c["accounts"] + [x for x in c["auto"] if x != "model"] if x not in acc]
         if unknown:
             raise ConfigError(L("%s: unknown account: %s") % (name, ", ".join(unknown)))

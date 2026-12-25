@@ -8,9 +8,11 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from unittest import mock
@@ -25,6 +27,7 @@ for k in list(os.environ):
 (TMP / "home").mkdir()
 sys.path.insert(0, str(ROOT / "src"))
 from limithop import base, cli, core, hook, install, launch, mcp, settings  # noqa: E402
+from limithop import run as supervisor  # noqa: E402
 from limithop.tools import REGISTRY  # noqa: E402
 
 WORK = TMP / "work"
@@ -57,6 +60,17 @@ def transcript(model="claude-fable-5-2", sid="s1"):
         {"type": "user", "entrypoint": "cli", "message": {"content": "fix the login password=hunter22"}},
         {"type": "assistant", "entrypoint": "cli", "message": {"model": model, "content": [{"type": "text", "text": "halfway done"}]}}]))
     return str(p)
+
+
+def fresh_executable(path, text):
+    """Write a script and run it once before any clock starts: macOS checks a new executable at its first run,
+    which can take tens of seconds. That run stops at the added first lines.
+    """
+    first, rest = text.split("\n", 1)
+    stop = 'import sys\nif sys.argv[1:] == ["--warm"]: sys.exit()' if "python" in first else '[ "$1" = --warm ] && exit'
+    path.write_text("\n".join((first, stop, rest)))
+    path.chmod(0o755)
+    subprocess.run([str(path), "--warm"], check=True, capture_output=True, timeout=300)
 
 
 class Base(unittest.TestCase):
@@ -386,6 +400,61 @@ class Install(Base):
         install.apply(self.cfg, False)
         self.assertEqual(json.loads(s.read_text()), before)
 
+    def test_broken_settings_file_does_not_crash_doctor(self):
+        s = TMP / "home/.claude/settings.json"
+        s.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(s.unlink)
+        for raw in (b"{broken", b"\xff\xfe", b"[1]", b'{"hooks": [1]}'):
+            s.write_bytes(raw)
+            self.assertFalse(install.installed(self.cfg)[str(s)], raw)
+            for on in (True, False):
+                install.apply(self.cfg, on)
+                self.assertEqual(s.read_bytes(), raw)
+
+    def test_odd_hook_entries_are_left_alone(self):
+        odd = {"hooks": {"Stop": ["text", 3, {"hooks": "x"}, {"hooks": [None, {"command": None}]}], "SessionStart": {"a": 1}, "Other": None}}
+        added = install.add("claude", odd)
+        self.assertEqual(added["hooks"]["Stop"][:4], odd["hooks"]["Stop"])
+        self.assertEqual((added["hooks"]["SessionStart"], added["hooks"]["Other"]), ({"a": 1}, None))
+        self.assertEqual(install.strip("claude", added), odd)
+
+
+    def test_only_our_own_hook_forms_are_removed(self):
+        boot = "'import sys; from limithop.boot import start; sys.exit(start())'"
+        folder = shlex.quote(core.CODE) + " '/my lib'"
+        env = "/usr/bin/env -u PYTHONEXECUTABLE -u __PYVENV_LAUNCHER__ "
+        ours = ['"/Users/a b/.local/bin/limithop" hook claude', '"/x/venv/bin/limithop" hook agy', '"/x/limithop/bin/limithop" hook codex',
+                "/x/python -I -B -X utf8 -c %s hook claude" % boot, env + "'/x y/python' -I -B -X utf8 -c %s hook codex" % boot,
+                "/x/python -I -B -X utf8 -c %s hook agy" % folder]
+        others = ["/x/limithop-tools/notify.sh hook claude", '"/x/limithop-tools/notify.sh" hook claude', "notify --tag limithop hook me",
+                  '"/x/bin/limithop" hook claude; say done', '"/x/bin/mylimithop" hook claude', "python -c 'from limithop.boot import x' hook claude"]
+        for command in ours:
+            self.assertTrue(install._ours({"command": command}), command)
+        for command in others:
+            self.assertFalse(install._ours({"command": command}), command)
+
+    def test_a_checkout_registers_only_its_own_link(self):
+        home = TMP / "link home"
+        shutil.rmtree(home, ignore_errors=True)
+        link = home / ".local/bin/limithop"
+        link.parent.mkdir(parents=True)
+        self.patch(install, "HOME", home)
+        own = ROOT / "bin/limithop"
+        self.assertEqual(install.executable(), own)
+        link.write_text("another install")
+        self.assertEqual(install.executable(), own)
+        link.unlink()
+        link.symlink_to(own)
+        self.assertEqual(install.executable(), link)
+
+    def test_an_empty_list_of_hooks_is_not_reported_as_unchanged(self):
+        s = TMP / "home/.claude/settings.json"
+        s.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(s.unlink)
+        s.write_text('{"hooks": []}')
+        line = next(l for l in install.apply(self.cfg, True) if str(s) in l)
+        self.assertIn("unexpected format", line)
+        self.assertEqual(s.read_text(), '{"hooks": []}')
 
 class Menubar(Base):
     def title(self):
@@ -518,8 +587,7 @@ class EndToEnd(Base):
         bindir.mkdir()
         log.write_text("")
         for n in ("claude", "codex"):
-            (bindir / n).write_text(FAKE % {"py": sys.executable, "log": str(log), "tr": transcript(), "exe": str(ROOT / "bin/limithop")})
-            (bindir / n).chmod(0o755)
+            fresh_executable(bindir / n, FAKE % {"py": sys.executable, "log": str(log), "tr": transcript(), "exe": str(ROOT / "bin/limithop")})
         for n in missing:  # Looks present but cannot run.
             (bindir / n).write_bytes(b"\x7fELF broken")
         pid, fd = pty.fork()
@@ -540,7 +608,16 @@ class EndToEnd(Base):
                 if keys and not sent and "n: cancel".encode() in out:
                     os.write(fd, keys)
                     sent = True
-        code = os.waitpid(pid, 0)[1] >> 8
+        os.close(fd)  # A supervisor waiting for its output to drain must get out, so that a slow machine fails instead of hanging.
+        end = time.time() + 5
+        while True:
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                break
+            if time.time() > end:
+                os.kill(pid, signal.SIGKILL)
+            time.sleep(0.05)
+        code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
         return code, out.decode("utf-8", "replace"), [json.loads(x) for x in log.read_text().splitlines()]
 
     ASK = "-next 'task'"
@@ -588,12 +665,667 @@ class EndToEnd(Base):
             self.assertEqual(code, 0)
 
 
+class Tty(io.StringIO):
+    encoding = "utf-8"
+
+    def isatty(self):
+        return True
+
+    def fileno(self):
+        return 0
+
+
+class Supervisor(Base):
+    REQUEST = {"option": {"kind": "tool", "account": "codex", "model": None, "label": "to codex", "used": 5}, "reason": "full",
+               "prompt": "pending ask", "hit": False, "sid": "s1", "cwd": str(WORK), "transcript": "", "model": "claude-fable-5-2"}
+
+    def setUp(self):
+        super().setUp()
+        self.patch(REGISTRY["codex"], "supervised_args", lambda: [])
+
+    def run_it(self, watches, spawn=None, account="a", args=(), countdown=lambda sec: True, terminate=lambda pid: None, restore=lambda *a: None):
+        """supervisor.run with no real process or terminal. Returns (exit code, started commands, output)."""
+        started, out = [], Tty()
+
+        def start(path, argv, env, **kw):
+            started.append(argv)
+            if spawn:
+                spawn(len(started), argv, env)
+            return 4242
+        self.patch(os, "posix_spawnp", start)
+        self.patch(supervisor.termios, "tcgetattr", lambda fd: [])
+        self.patch(supervisor.termios, "tcsetattr", restore)
+        self.patch(supervisor, "_watch", mock.Mock(side_effect=watches))
+        self.patch(supervisor, "_terminate", terminate)
+        self.patch(supervisor, "_countdown", countdown)
+        with mock.patch.object(sys, "stdin", Tty()), mock.patch.object(sys, "stdout", out):
+            code = supervisor.run(self.cfg, account, args)
+        return code, started, out.getvalue()
+
+    def watch(self, request=None):
+        """One real _watch call: the tool stays up for one round and then ends."""
+        d = self.supervise()
+        if request:
+            base.write_json(d / "request.json", request)
+        run = base.read_json(d / "run.json")
+        # Only for this call: whatever the test does next may start processes of its own.
+        with mock.patch.object(os, "waitpid", mock.Mock(side_effect=[(0, 0), (123, 0)])), mock.patch.object(time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code, req = supervisor._watch(self.cfg, d, run, 123)
+        return code, req, out.getvalue()
+
+    def limit(self):
+        d = self.supervise()
+        base.write_json(d / "session.json", {"launch": 1, "sid": "s1", "transcript": transcript(), "cwd": str(WORK), "mode": ""})
+        put_usage(a=(40, 50), codex=5)
+        self.patch(REGISTRY["claude"], "limit_reached", lambda p: True)
+        return d, base.read_json(d / "run.json")
+
+    def test_failed_limit_check_keeps_supervising(self):
+        self.patch(supervisor, "_limit_seen", mock.Mock(side_effect=OSError("disk full")))
+        self.assertEqual(self.watch()[:2], (0, None))
+
+    def test_account_added_mid_session_is_known(self):
+        self.write(accounts={"codex2": {"tool": "codex"}}, auto=["model", "codex2"])
+        r = dict(self.REQUEST, option=dict(self.REQUEST["option"], account="codex2"))
+        self.assertEqual(self.watch(r)[1], r)
+        self.assertIn("codex2", self.cfg["accounts"])
+
+    def write(self, accounts=(), auto=None, **over):
+        """The config as edited during the run: accounts are added or redefined, auto replaces the context's stops."""
+        c = config(**over)
+        c["accounts"].update(accounts)
+        if auto:
+            c["contexts"]["w"]["auto"] = auto
+        base.write_json(base.CONFIG, c)
+
+    def asks(self, account="codex", **over):
+        return dict(self.REQUEST, option=dict(self.REQUEST["option"], account=account), **over)
+
+    def refused(self, request):
+        self.notes = []
+        self.patch(supervisor, "notify", lambda title, body: self.notes.append(title + " " + body))
+        code, req, out = self.watch(request)
+        self.assertIsNone(req)
+        self.assertEqual(out, "")  # nothing is printed over the running tool
+        return self.notes
+
+    def test_used_accounts_keep_their_definition(self):
+        d, run = self.limit()
+        run["used"]["codex"] = "codex"
+        before = {n: dict(self.cfg["accounts"][n]) for n in ("a", "codex")}
+        self.write(accounts={"a": {"tool": "claude", "dir": "~/.claude-other"}, "codex": {"tool": "codex", "dir": "~/x"}})
+        supervisor._limit_seen(self.cfg, d, run)
+        self.assertEqual({n: self.cfg["accounts"][n] for n in before}, before)
+
+    def test_target_must_be_what_the_hook_meant(self):
+        self.write(accounts={"codex": {"tool": "codex", "dir": "~/new"}})
+        self.assertTrue(self.refused(self.asks(target=["codex", base.real("~/old"), ""])))
+        self.assertEqual(self.watch(self.asks(target=["codex", base.real("~/new"), ""]))[1]["option"]["account"], "codex")
+
+    def test_redefined_account_of_the_run_is_not_replaced(self):
+        d = self.supervise()
+        base.write_json(d / "run.json", dict(base.read_json(d / "run.json"), used={"claude": "a", "codex": "codex"}))
+        self.write(accounts={"codex": {"tool": "codex", "dir": "~/new"}})
+        base.write_json(d / "request.json", self.asks(target=["codex", base.real("~/new"), ""]))
+        self.patch(os, "waitpid", mock.Mock(side_effect=[(0, 0), (123, 0)]))
+        self.patch(time, "sleep", lambda s: None)
+        self.assertEqual(supervisor._watch(self.cfg, d, base.read_json(d / "run.json"), 123), (0, None))
+
+    def test_target_of_the_same_tool_is_refused(self):
+        self.write(auto=["model", "b"])
+        self.assertTrue(self.refused(self.asks("b")))
+
+    def test_target_outside_the_start_context_is_refused(self):
+        self.write(auto=["model", "agy"])
+        self.assertTrue(self.refused(self.asks()))
+
+    def test_target_outside_the_current_context_is_refused(self):
+        strict = {"label": "s", "paths": [str(TMP / "strict")], "accounts": ["a"], "auto": ["model"]}
+        self.write(contexts=dict(config()["contexts"], strict=strict))
+        self.assertTrue(self.refused(self.asks(cwd=str(TMP / "strict"))))
+
+    def test_model_hop_stays_on_the_account(self):
+        r = self.asks("b")
+        r["option"]["kind"] = "model"
+        self.assertTrue(self.refused(r))
+
+    def test_refused_prompt_is_printed_when_the_run_ends(self):
+        def watch(cfg, d, run, child):
+            run["unsent"] = ["pending ask"]
+            return 0, None
+        code, started, out = self.run_it(watch)
+        self.assertIn("pending ask", out)
+
+    def test_refused_prompt_is_kept(self):
+        self.patch(supervisor, "notify", lambda *a: None)
+        d = self.supervise()
+        base.write_json(d / "request.json", self.asks("gone"))
+        self.patch(os, "waitpid", mock.Mock(side_effect=[(0, 0), (123, 0)]))
+        self.patch(time, "sleep", lambda s: None)
+        run = base.read_json(d / "run.json")
+        supervisor._watch(self.cfg, d, run, 123)
+        self.assertEqual(run["unsent"], ["pending ask"])
+
+    def test_request_of_an_earlier_launch_is_ignored(self):
+        self.assertEqual(self.watch(self.asks(launch=0))[1], None)
+        self.assertEqual(self.watch(self.asks(launch=1))[1]["launch"], 1)
+
+    def test_late_requests_are_removed_before_a_launch(self):
+        folders, left = [], []
+
+        def watch(cfg, d, run, child):
+            if not folders:
+                folders.append(d)
+                for n in ("request.json", "asked.json"):
+                    base.write_json(d / n, {})
+                return 0, dict(self.REQUEST)
+            return 0, None
+
+        def spawn(n, argv, env):
+            left.append(sorted(p.name for p in Path(env["LIMITHOP_RUN"]).glob("[ra]*ed.json")) + sorted(
+                p.name for p in Path(env["LIMITHOP_RUN"]).glob("request.json")))
+        self.run_it(watch, spawn)
+        self.assertEqual(left, [[], []])
+
+    def test_signal_while_ending_the_session_exits(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self.patch(os, "kill", mock.Mock())
+            code, started, out = self.run_it([(0, dict(self.REQUEST)), (0, None)],
+                                             terminate=lambda pid: signal.getsignal(sig)(sig, None))
+            self.assertEqual((code, len(started)), (128 + sig, 1), out)
+
+    def gone(self, **kw):
+        with self.assertRaises(SystemExit) as e:
+            self.run_it([(0, dict(self.REQUEST)), (0, None)], lambda n, *a: self.assertEqual(n, 1), **kw)
+        self.assertEqual(e.exception.code, 129)
+
+    def test_terminal_gone_after_ending_the_session(self):
+        self.gone(restore=mock.Mock(side_effect=termios.error(5, "EIO")))
+
+    def test_terminal_gone_during_the_countdown(self):
+        self.gone(countdown=mock.Mock(side_effect=termios.error(5, "EIO")))
+        self.gone(countdown=mock.Mock(side_effect=OSError(5, "EIO")))
+
+    def test_countdown_cleanup_keeps_the_exit(self):
+        def tcsetattr(fd, when, mode):
+            if when == termios.TCSADRAIN:
+                raise termios.error(5, "EIO")
+        self.patch(termios, "tcgetattr", lambda fd: [0, 0, 0, 0, 0, 0, []])
+        self.patch(termios, "tcsetattr", tcsetattr)
+        self.patch(supervisor.tty, "setcbreak", lambda fd: None)
+        self.patch(select, "select", lambda *a: ([0], [], []))
+        self.patch(os, "read", lambda fd, n: b"")
+        with mock.patch.object(sys, "stdin", Tty()), mock.patch.object(sys, "stdout", Tty()), self.assertRaises(SystemExit) as e:
+            supervisor._countdown(5)
+        self.assertEqual(e.exception.code, 129)
+
+    def test_any_hop_error_returns_with_the_prompt(self):
+        code, started, out = self.run_it([(0, dict(self.REQUEST)), (0, None)], countdown=mock.Mock(side_effect=RuntimeError("boom")))
+        self.assertEqual((code, len(started)), (0, 2), out)
+        self.assertEqual(started[1][-6:], self.BACK)
+        self.assertIn("boom", out)
+
+    def test_failing_ready_check_returns_with_the_prompt(self):
+        self.patch(REGISTRY["codex"], "ready", mock.Mock(side_effect=RuntimeError("boom")))
+        code, started, out = self.run_it([(0, dict(self.REQUEST)), (0, None)])
+        self.assertEqual((code, len(started)), (0, 2), out)
+        self.assertEqual(started[1][-6:], self.BACK)
+
+    def test_unkept_argument_declines_even_with_auto_switch_off(self):
+        self.cfg["auto_switch"] = False
+        seen = []
+        self.run_it([(0, None)], lambda n, argv, env: seen.append(base.read_json(Path(env["LIMITHOP_RUN"]) / "run.json")), args=["--new-flag"])
+        self.assertTrue(seen[0].get("declined"))
+
+    def test_limit_without_a_memo_stays(self):
+        d, run = self.limit()
+        base.write_json(base.CONFIG, config(handoff_dir="/dev/null/{context}"))
+        put_usage(a=(95, 95), codex=5)
+        self.patch(supervisor, "notify", lambda *a: None)
+        self.assertIsNone(supervisor._limit_seen(self.cfg, d, run))
+
+    def test_refused_hop_does_not_block_the_next_prompt(self):
+        put_usage(a=(40, 92), codex=5)
+        self.refused(self.asks("gone"))
+        self.assertNotIn("decision", self.prompt() or {})
+
+    def test_same_home_written_differently_is_not_a_change(self):
+        meant = core.ident(base.load(), "codex", {})
+        for d in ("~/.codex", "~/.codex/"):
+            self.write(accounts={"codex": {"tool": "codex", "dir": d}})
+            self.assertEqual(self.watch(self.asks(target=meant))[1]["option"]["account"], "codex", d)
+
+    def test_hook_resolves_homes_like_the_supervisor(self):
+        seen = []
+        self.patch(os, "environ", dict(os.environ, CODEX_HOME=str(TMP / "codex-run")))
+        self.run_it([(0, None)], lambda n, argv, env: seen.append(base.read_json(Path(env["LIMITHOP_RUN"]) / "run.json")))
+        d = self.supervise()
+        base.write_json(d / "run.json", dict(base.read_json(d / "run.json"), homes=seen[0]["homes"]))
+        os.environ["CODEX_HOME"] = str(TMP / "codex-hook")  # not the same environment
+        put_usage(a=(95, 95), codex=5)
+        self.prompt()
+        meant = base.read_json(d / "request.json")["target"]
+        os.environ["CODEX_HOME"] = str(TMP / "codex-run")
+        self.assertEqual(meant, core.ident(self.cfg, "codex"))
+
+    def ended_by_signal(self, request):
+        self.patch(os, "kill", mock.Mock())
+        code, started, out = self.run_it([(0, request), (0, None)], restore=lambda *a: print("RESTORED"),
+                                         terminate=lambda pid: signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None))
+        self.assertEqual((code, len(started)), (143, 1), out)
+        self.assertLess(out.index("RESTORED"), out.index(supervisor.RESET))
+        self.assertLess(out.index(supervisor.RESET), out.index("pending ask"))
+
+    def test_signal_exit_restores_the_terminal_before_printing(self):
+        self.ended_by_signal(dict(self.REQUEST))
+
+    def test_signal_exit_prints_the_text_of_a_chat_hop(self):
+        self.ended_by_signal(dict(self.REQUEST, asked=True))
+
+    def test_signal_survived_earlier_does_not_end_a_later_hop(self):
+        self.patch(os, "kill", mock.Mock())
+        calls = []
+
+        def watch(*a):
+            calls.append(1)
+            if len(calls) > 1:
+                return 0, None
+            signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)  # the tool stays up
+            return 0, dict(self.REQUEST)
+        code, started, out = self.run_it(watch)
+        self.assertEqual((code, len(started)), (0, 2), out)
+
+    def test_slow_start_still_counts_as_ended_right_away(self):
+        now = [1_000_000.0]
+        self.patch(time, "time", lambda: now[0])
+
+        def spawn(n, argv, env):
+            now[0] += 60  # codex --help, a login
+        code, started, out = self.run_it([(0, dict(self.REQUEST)), (1, None), (0, None)], spawn)
+        self.assertEqual((code, len(started)), (0, 3), out)
+        self.assertEqual(started[2][-6:], self.BACK)
+
+    def test_limit_without_a_memo_takes_another_model(self):
+        d, run = self.limit()
+        self.write(auto=["codex", "model"], handoff_dir="/dev/null/{context}")
+        self.patch(supervisor, "mark_blocked", lambda *a: None)  # only one model is used up
+        self.assertEqual(supervisor._limit_seen(self.cfg, d, run)["option"]["kind"], "model")
+
+    def test_unknown_account_leaves_the_session_alone(self):
+        self.assertIn("gone", " ".join(self.refused(self.asks("gone"))))
+
+    def test_auto_switch_off_mid_session(self):
+        d, run = self.limit()
+        base.write_json(base.CONFIG, config(auto_switch=False))
+        self.assertIsNone(supervisor._limit_seen(self.cfg, d, run))
+
+    def test_broken_config_keeps_the_old_one(self):
+        d, run = self.limit()
+        base.CONFIG.write_text("{broken")
+        self.assertIsNotNone(supervisor._limit_seen(self.cfg, d, run))
+        self.assertIn("codex", self.cfg["accounts"])
+
+    BACK = ["--resume", "s1", "--model", "claude-fable-5-2", "--", "pending ask"]
+
+    def test_any_memo_error_returns_with_the_prompt(self):
+        self.patch(supervisor, "write_handoff", mock.Mock(side_effect=UnicodeEncodeError("utf-8", "\udcff", 0, 1, "x")))
+        code, started, out = self.run_it([(0, dict(self.REQUEST)), (0, None)])
+        self.assertEqual((code, len(started)), (0, 2), out)
+        self.assertEqual(started[1][-6:], self.BACK)
+
+    def test_any_start_error_returns_with_the_prompt(self):
+        def spawn(n, argv, env):
+            if n == 2:
+                raise ValueError("embedded null byte")
+        code, started, out = self.run_it([(0, dict(self.REQUEST)), (0, None)], spawn)
+        self.assertEqual((code, len(started)), (0, 3), out)
+        self.assertEqual(started[2][-6:], self.BACK)
+        self.assertIn("pending ask", out)
+
+    def test_run_records_its_pid(self):
+        seen = []
+        self.run_it([(0, None)], lambda n, argv, env: seen.append(base.read_json(Path(env["LIMITHOP_RUN"]) / "run.json")))
+        self.assertEqual(seen[0]["pid"], os.getpid())
+
+    def test_no_run_folder_starts_the_tool_anyway(self):
+        (TMP / "s/file").write_text("")
+        self.patch(supervisor, "RUNS", TMP / "s/file/runs")
+        execvpe = mock.Mock(side_effect=SystemExit(7))
+        self.patch(os, "execvpe", execvpe)
+        with self.assertRaises(SystemExit) as e:
+            self.run_it([])
+        self.assertEqual(e.exception.code, 7)
+        self.assertTrue(execvpe.called)
+
+    def test_run_records_failing_to_save_do_not_matter(self):
+        self.patch(supervisor, "write_json", mock.Mock(side_effect=OSError("disk full")))
+        code, started, out = self.run_it([(0, None)])
+        self.assertEqual((code, len(started)), (0, 1))
+
+    def test_profile_sharing_failure_does_not_stop_the_start(self):
+        self.patch(REGISTRY["claude"], "share", mock.Mock(side_effect=OSError("read-only")))
+        with contextlib.redirect_stdout(io.StringIO()):
+            REGISTRY["claude"].prepare({"tool": "claude"})
+            self.patch(subprocess, "run", lambda *a, **kw: None)
+            self.assertRaises(base.ConfigError, REGISTRY["claude"].prepare, {"tool": "claude", "email": "x@example.invalid"})
+
+
+class HookFailures(Base):
+    def dead_pid(self):
+        p = subprocess.Popen([sys.executable, "-c", ""])
+        p.wait()
+        return p.pid
+
+    def with_pid(self, d, pid):
+        base.write_json(d / "run.json", dict(base.read_json(d / "run.json"), pid=pid))
+
+    def test_dead_supervisor_does_not_swallow_the_prompt(self):
+        d = self.supervise()
+        self.with_pid(d, self.dead_pid())
+        put_usage(a=(40, 92), codex=5)
+        self.assertNotIn("decision", self.prompt() or {})
+        self.assertFalse((d / "request.json").exists())
+
+    def test_supervisor_of_another_user_counts_as_alive(self):
+        d = self.supervise()
+        self.with_pid(d, 1)
+        self.patch(os, "kill", mock.Mock(side_effect=PermissionError))
+        put_usage(a=(40, 92), codex=5)
+        self.assertEqual(self.prompt()["decision"], "block")
+
+    def test_mcp_ignores_a_dead_supervisor(self):
+        d = self.supervise()
+        base.write_json(d / "child.json", {"launch": 1, "pid": 1})
+        base.write_json(d / "session.json", {"launch": 1, "sid": "s1"})
+        self.assertIsNotNone(mcp._run())
+        self.with_pid(d, self.dead_pid())
+        self.assertIsNone(mcp._run())
+
+    def no_memo(self):
+        (TMP / "s/file").write_text("")
+        base.write_json(base.CONFIG, config(handoff_dir=str(TMP / "s/file/{context}")))
+        self.notes = []
+        self.patch(hook, "notify", lambda title, body: self.notes.append(body))
+        put_usage(a=(40, 92), codex=5)
+
+    def test_warns_without_a_memo(self):
+        self.no_memo()
+        msg = self.prompt()["systemMessage"]
+        self.assertNotIn("memo saved", msg)
+        self.assertIn("92%", msg)
+        self.assertNotIn("handoff", base.read_json(core.session_file("claude", "s1")))
+
+    def test_only_model_hops_without_a_memo(self):
+        self.no_memo()
+        d = self.supervise()
+        put_usage(a=(95, 95), codex=5)  # only another tool has room, and it needs the memo
+        self.assertNotIn("decision", self.prompt())
+        self.assertFalse((d / "request.json").exists())
+        put_usage(a=(40, 92), codex=5)
+        self.assertEqual(self.prompt()["decision"], "block")
+        self.assertEqual(base.read_json(d / "request.json")["option"]["kind"], "model")
+
+    def test_chat_hop_without_a_memo_stays(self):
+        self.no_memo()
+        d = self.supervise()
+        opt = {"kind": "tool", "account": "codex", "model": None, "label": "codex", "used": 5}
+        base.write_json(d / "asked.json", {"launch": 1, "option": opt, "prompt": "go on"})
+        hook.handle("claude", {"hook_event_name": "Stop", "session_id": "s1", "cwd": str(WORK), "transcript_path": transcript()})
+        self.assertFalse((d / "request.json").exists())
+        self.assertEqual(len(self.notes), 1)
+
+    def test_request_names_the_launch_and_the_target(self):
+        d = self.supervise()
+        put_usage(a=(95, 95), codex=5)
+        self.prompt()
+        r = base.read_json(d / "request.json")
+        self.assertEqual((r["launch"], r["target"]), (1, ["codex", base.real("~/.codex"), ""]))
+
+    def test_unsaved_session_state_does_not_run_the_prompt_twice(self):
+        d = self.supervise()
+        put_usage(a=(40, 92), codex=5)
+        real = hook.write_json
+
+        def write(path, data, *a):
+            if Path(path).parent == base.SESSIONS:
+                raise OSError("disk full")
+            real(path, data, *a)
+        self.patch(hook, "write_json", write)
+        self.assertEqual(self.prompt()["decision"], "block")
+        self.assertTrue((d / "request.json").exists())
+
+    def test_removed_account_never_breaks_the_hook(self):
+        d = self.supervise()
+        put_usage(a=(95, 95), codex=5)
+        base.write_json(d / "run.json", dict(base.read_json(d / "run.json"), account="gone", used={"claude": "gone"}))
+        self.assertNotIn("decision", self.prompt() or {})
+
+    def test_limit_without_a_memo(self):
+        self.no_memo()
+        hook.handle("claude", {"hook_event_name": "StopFailure", "session_id": "s1", "cwd": str(WORK), "transcript_path": transcript(),
+                               "error": "rate_limit", "last_assistant_message": "You've hit your weekly limit"})
+        self.assertEqual(len(self.notes), 1)
+        self.assertNotIn("saved", self.notes[0])
+
+    def test_codex_help_that_does_not_answer_is_reported(self):
+        run = mock.Mock(side_effect=subprocess.TimeoutExpired("codex", 30))
+        self.patch(subprocess, "run", run)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(REGISTRY["codex"].supervised_args(), [])
+        self.assertEqual(run.call_args[1]["timeout"], 30)
+        self.assertIn("may not be able to hop", out.getvalue())
+
+    def test_refresh_failure_does_not_drop_the_warning(self):
+        self.patch(hook, "refresh_later", mock.Mock(side_effect=OSError("no processes")))
+        put_usage(a=(40, 92), codex=5)
+        self.assertIn("systemMessage", self.prompt())
+
+    def test_huge_prompt_stays(self):
+        d = self.supervise()
+        put_usage(a=(40, 92), codex=5)
+        self.assertNotIn("decision", self.prompt("가" * 40_000) or {})
+        self.assertFalse((d / "request.json").exists())
+
+    def test_moved_prompt_can_be_a_command_argument(self):
+        d = self.supervise()
+        put_usage(a=(40, 92), codex=5)
+        self.assertEqual(self.prompt("a\0b\udcffc")["decision"], "block")
+        self.assertEqual(base.read_json(d / "request.json")["prompt"], "ab?c")
+
+    def test_write_json_survives_lone_surrogates(self):
+        base.write_json(base.STATE_DIR / "x.json", {"k": "a\udcff"})
+        self.assertEqual(base.read_json(base.STATE_DIR / "x.json"), {"k": "a\udcff"})
+
+
+class Usage(Base):
+    def rows(self, at, **rows):
+        """main=(used, resets) and so on."""
+        cache = {"a": {"at": at, "failed": False, "rows": [{"name": n, "used": u, "resets": r, "kind": "model" if n == "Fable" else "main"}
+                                                           for n, (u, r) in rows.items()]}}
+        return cache
+
+    def at(self, *t):
+        return time.mktime((*t, 0, 0, -1))
+
+    def read(self, cache, now):
+        with mock.patch.object(time, "time", return_value=now):
+            return core.usage("a", cache)
+
+    def test_window_that_reset_since_the_lookup_is_empty(self):
+        c = self.rows(self.at(2030, 3, 10, 20, 30, 0), h=(95, "03/10 21:00"), week=(30, "03/15 09:00"), Fable=(99, "soon"))
+        u = self.read(c, self.at(2030, 3, 10, 21, 5, 0))
+        self.assertEqual((u["main"], u["models"]["Fable"], u["limits"][0]["used"]), (30, 99, 0))
+        self.assertEqual(c["a"]["rows"][0]["used"], 95)
+        self.assertEqual(self.read(c, self.at(2030, 3, 10, 20, 50, 0))["main"], 95)
+
+    def test_reset_after_new_year(self):
+        c = self.rows(self.at(2030, 12, 31, 23, 30, 0), h=(95, "01/01 00:00"))
+        self.assertEqual(self.read(c, self.at(2030, 12, 31, 23, 59, 0))["main"], 95)
+        self.assertEqual(self.read(c, self.at(2031, 1, 1, 0, 10, 0))["main"], 0)
+
+    def refreshed(self, before, after):
+        row = lambda n, u: {"name": n, "used": u, "resets": "", "kind": "model" if n == "Fable" else "main"}
+        base.write_json(base.CACHE, {"a": {"at": 0, "failed": False, "rows": [row(*x) for x in before]}} if before else {})
+        for t in REGISTRY.values():
+            self.patch(t, "usage", lambda acc: [])
+        self.patch(REGISTRY["claude"], "usage", lambda acc: [row(*x) for x in after])
+        core.refresh(self.cfg)
+
+    def test_reset_seen_by_a_lookup_unblocks(self):
+        core.mark_blocked("a", "", "")
+        self.refreshed([("5h", 100), ("week", 40)], [("5h", 2), ("week", 41)])
+        self.assertFalse(core.is_blocked("a"))
+
+    def test_weekly_limit_stays_blocked(self):
+        core.mark_blocked("a", "", "")
+        self.refreshed([("5h", 90), ("week", 100)], [("5h", 0), ("week", 100)])
+        self.assertTrue(core.is_blocked("a"))
+
+    def test_model_block_is_dropped_by_its_own_level(self):
+        core.mark_blocked("a", "claude-fable-5-2", "You've hit your Fable limit")
+        self.refreshed([("week", 30), ("Fable", 100)], [("week", 30), ("Fable", 100)])
+        self.assertTrue(core.is_blocked("a", "claude-fable-5-2"))
+        self.refreshed([("week", 30), ("Fable", 100)], [("week", 30), ("Fable", 0)])
+        self.assertFalse(core.is_blocked("a", "claude-fable-5-2"))
+
+    def test_block_stays_without_earlier_numbers(self):
+        core.mark_blocked("a", "", "")
+        self.refreshed([], [("5h", 2)])
+        self.assertTrue(core.is_blocked("a"))
+
+    def test_unknown_overall_usage_is_not_empty(self):
+        put_usage(a=(95, 95), codex=5)
+        c = base.read_json(base.CACHE)
+        c["codex"]["rows"][0]["kind"] = "info"
+        c["a"]["rows"][0]["kind"] = "info"
+        c["a"]["rows"][1]["used"] = 10
+        base.write_json(base.CACHE, c)
+        self.assertIsNone(core.usage("codex")["main"])
+        self.assertEqual(list(core.stops(self.cfg, "w", "a", "claude-fable-5-2", {"claude": "a"})), [])
+        self.assertEqual([o["account"] for o in core.manual_options(self.cfg, "w", "a", "fable")], [])
+        ev = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "s1", "cwd": str(WORK), "transcript_path": transcript()}
+        self.assertIsNone(hook.handle("claude", ev))
+        self.assertIsNone(self.prompt())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["menubar"]), 0)
+        self.assertEqual(out.getvalue().split("|")[0].split()[0], "-")
+
+    def test_credit_block_stays(self):
+        core.mark_blocked("a", "", "")
+        self.refreshed([("5h", 40), ("week", 30)], [("5h", 2), ("week", 30)])
+        self.assertTrue(core.is_blocked("a"))
+
+    def accounts_after_codex(self, used, accounts=None, context=None):
+        put_usage(a=1, b=1, codex=95)
+        self.cfg["contexts"]["w"].update(auto=["a"], **(context or {}))
+        return [o["account"] for o in core.stops(self.cfg, "w", "codex", "gpt", used)]
+
+    def test_removed_or_disallowed_account_of_the_run_is_not_replaced(self):
+        self.assertEqual(self.accounts_after_codex({"claude": "b", "codex": "codex"}), ["b"])
+        self.assertEqual(self.accounts_after_codex({"claude": "gone", "codex": "codex"}), [])
+        self.assertEqual(self.accounts_after_codex({"claude": "b", "codex": "codex"}, context={"accounts": ["a"]}), [])
+
+    def test_context_without_accounts_restricts_nothing(self):
+        self.assertEqual(self.accounts_after_codex({"claude": "b", "codex": "codex"}, context={"accounts": []}), ["b"])
+        self.assertEqual(self.accounts_after_codex({"claude": "gone", "codex": "codex"}, context={"accounts": []}), [])
+
+    def test_menubar_takes_a_null_email(self):
+        base.write_json(base.CONFIG, config(accounts=dict(config()["accounts"], a={"tool": "claude", "email": None})))
+        self.patch(core, "refresh", lambda *a: {})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["menubar"]), 0)
+
+    def test_menubar_rows_agree_with_the_title(self):
+        base.write_json(base.CACHE, {"_at": time.time(), "a": {"at": time.time() - 600, "failed": False, "rows": [
+            {"name": "5h", "used": 95, "resets": time.strftime("%m/%d %H:%M", time.localtime(time.time() - 120)), "kind": "main"}]}})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["menubar"])
+        self.assertRegex(out.getvalue(), r"5h [^\n]* 0%  ~")
+
+    def test_reset_dates_of_another_year(self):
+        r = REGISTRY["claude"]._reset
+        self.assertEqual((r("Jan 1, 2031 at 9am"), r("Jan 1, 2031 at 9:30pm"), r("Mar 10 at 9pm")),
+                         ("01/01 09:00", "01/01 21:30", "03/10 21:00"))
+
+
+class BadConfig(Base):
+    def test_wrong_types_are_config_errors(self):
+        ctx = config()["contexts"]["w"]
+        bad = [{"accounts": {"a": "claude"}}, {"contexts": []}, {"contexts": {"w": []}}, {"contexts": {"w": dict(ctx, paths="~/work")}},
+               {"contexts": {"w": dict(ctx, accounts="a")}}, {"contexts": {"w": dict(ctx, auto=[1])}}, {"warn": "80"}, {"switch": None},
+               {"countdown": "10"}, {"countdown": True}, {"fallback_model": "opus"}]
+        for over in bad:
+            with self.subTest(over=over), self.assertRaises(base.ConfigError):
+                base.validate(config(**over))
+        self.assertRaises(base.ConfigError, base.validate, [1])
+        base.validate(config(warn=80.5, countdown=0, fallback_model={}))
+
+    def test_values_that_loaded_before_still_load(self):
+        cfg = base.validate(config(countdown=-1, fallback_model=None))
+        self.assertEqual((cfg["countdown"], cfg["fallback_model"]), (0, {}))
+        base.validate(config(accounts=dict(config()["accounts"], a={"tool": "claude", "dir": None, "email": None})))
+
+    def test_switch_words_and_a_null_folder_still_load(self):
+        for value, want in ((0, False), (1, True), ("off", False), ("ON", True), ("false", False), (True, True)):
+            self.assertIs(base.validate(config(auto_switch=value))["auto_switch"], want, value)
+        self.assertEqual(base.validate(config(handoff_dir=None))["handoff_dir"], base.DEFAULTS["handoff_dir"])
+
+    def test_wrong_account_values_are_config_errors(self):
+        for over in ({"auto_switch": "maybe"}, {"auto_switch": 2}, {"auto_switch": None}, {"handoff_dir": 1}, {"accounts": {"a": {"tool": "claude", "args": "-x"}}},
+                     {"accounts": {"a": {"tool": "claude", "args": [1]}}}, {"accounts": {"a": {"tool": "claude", "dir": 1}}},
+                     {"accounts": {"a": {"tool": "claude", "email": ["x"]}}}):
+            with self.subTest(over=over), self.assertRaises(base.ConfigError):
+                base.validate(config(contexts={}, **over))
+
+    def test_language_with_a_config_that_is_not_an_object(self):
+        from limithop import i18n
+        base.CONFIG.write_text("[1]")
+        with mock.patch.dict(os.environ, {"LIMITHOP_LANG": "", "LC_ALL": "C"}):
+            self.assertEqual(i18n.language(), "en")
+
+    def test_hint_names_the_tool_of_the_entry(self):
+        code, err, execvpe = self.cli_run(config(warn="x", accounts={"z": {"tool": "codex", "args": 1}}), "z")
+        self.assertEqual(code, 2)
+        self.assertIn("command codex", err)
+
+    def cli_run(self, raw, *args):
+        """(exit code or None when a tool was started, stderr, execvpe)"""
+        base.CONFIG.write_text(raw if isinstance(raw, str) else json.dumps(raw))
+        execvpe = mock.Mock(side_effect=SystemExit(None))
+        self.patch(os, "execvpe", execvpe)
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = cli.main(["run", *args])
+            except SystemExit as e:
+                code = e.code
+        return code, err.getvalue(), execvpe
+
+    def test_broken_config_still_starts_the_same_login(self):
+        code, err, execvpe = self.cli_run(config(warn="x"), "b", "--verbose")
+        self.assertIsNone(code, err)
+        argv, env = execvpe.call_args[0][1], execvpe.call_args[0][2]
+        self.assertEqual(argv[1:], ["--verbose"])
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(TMP / "home/.claude-b"))
+        self.assertIn("warn", err)
+
+    def test_unsound_entry_or_broken_json_does_not_start(self):
+        entries = ({"tool": "claude", "dir": 1}, {"tool": "claude", "args": "-x"}, {"tool": "claude", "email": 1}, {"tool": "x"}, "claude",
+                   {"tool": "claude", "email": "x@example.invalid"})
+        self.patch(subprocess, "run", lambda *a, **kw: None)  # the login attempt
+        for raw in [config(warn="x", accounts={"a": e}) for e in entries] + ["{broken", "[1]"]:
+            with self.subTest(raw=raw):
+                code, err, execvpe = self.cli_run(raw, "a")
+                self.assertEqual((code, execvpe.called), (2, False), err)
+                self.assertIn("command claude", err)
+
+
 class Open(Base):
     FOLDER = str(WORK / 'my 프로젝트 "x" it\'s')
 
     def setUp(self):
         super().setUp()
-        self.patch(launch, "executable", lambda: Path("/opt/my apps/limithop"))
+        self.patch(launch, "invocation", lambda: ["/opt/my apps/limithop"])
         self.patch(launch, "binary", lambda n: "/x/" + n)
         self.patch(launch, "APP_DIRS", (str(TMP / "apps"),))
         self.patch(launch, "THROWAWAY", (str(TMP / "scratch"),))  # the test folders themselves are temporary
@@ -737,8 +1469,7 @@ class Startup(Base):
         self.bindir = TMP / "fakebin"
         self.bindir.mkdir(exist_ok=True)
         for n in ("claude", "codex", "agy"):  # Shell scripts: a Python one would read the variables itself.
-            (self.bindir / n).write_text('#!/bin/sh\nprintf "<%s>\\n" "$PYTHONPATH" "${PYTHONDONTWRITEBYTECODE-unset}" "$@"\n')
-            (self.bindir / n).chmod(0o755)
+            fresh_executable(self.bindir / n, '#!/bin/sh\nprintf "<%s>\\n" "$PYTHONPATH" "${PYTHONDONTWRITEBYTECODE-unset}" "$@"\n')
 
     def variables(self):
         p = str(self.project)
@@ -826,7 +1557,7 @@ class Startup(Base):
                         self.background({name: value})
 
     def tool_environment(self, py, extra):
-        (self.bindir / "claude").write_text('#!/bin/sh\nexec /usr/bin/env\n')
+        fresh_executable(self.bindir / "claude", '#!/bin/sh\nexec /usr/bin/env\n')
         r = self.lh("run", "a", py=py, extra=extra)
         self.assertEqual(r.returncode, 0, r.stderr)
         return sorted(line.split("=")[0] for line in r.stdout.splitlines() if line.startswith(("PYTHON", "__PYVENV")))
@@ -1026,6 +1757,27 @@ class Startup(Base):
                         hook_works()
                         self.assertGreater(pyc.stat().st_size, len(whole) // 2)
 
+    def test_a_compiled_file_that_is_not_code_is_replaced(self):
+        event = json.dumps({"hook_event_name": "SessionStart", "session_id": "s9", "cwd": self.neutral(), "source": "startup"})
+        state = base.STATE_DIR / "sessions/claude-s9.json"
+        for py in self.PYTHONS:
+            exe, home, cache = self.checkout()
+
+            def hook_works(py=py):
+                with contextlib.suppress(FileNotFoundError):
+                    state.unlink()
+                r = self.lh("hook", "claude", py=py, exe=exe, extra={"HOME": str(home)}, input=event)
+                self.assertEqual((r.returncode, r.stderr, state.exists()), (0, "", True))
+            hook_works()
+            for pattern in ("limithop/cli.*.pyc", "limithop/hook.*.pyc"):
+                with self.subTest(py=py, file=pattern):
+                    pyc = next(cache.rglob(pattern))
+                    whole = pyc.read_bytes()
+                    pyc.write_bytes(whole[:16] + b"N" + whole[17:])  # Behind a good header: now it reads as None.
+                    hook_works()
+                    hook_works()
+                    self.assertEqual(pyc.stat().st_size, len(whole))
+
     def test_a_fault_in_a_source_file_shows_up_as_itself(self):
         for py in self.PYTHONS:
             exe, home, _ = self.checkout()
@@ -1137,12 +1889,657 @@ class Startup(Base):
         self.assertIn("limithop: error:", self.lh("nope").stderr)
         copy = TMP / "copy dir"
         copy_checkout(copy)
-        (copy / "py").write_text('#!/bin/sh\necho picked >&2\nexec %s "$@"\n' % shlex.quote(sys.executable))
-        (copy / "py").chmod(0o755)
+        fresh_executable(copy / "py", '#!/bin/sh\necho picked >&2\nexec %s "$@"\n' % shlex.quote(sys.executable))
         (copy / ".python").write_text("%s\n" % (copy / "py"))
         r = self.lh("--version", py="", exe=copy / "bin/limithop")
         self.assertEqual((r.returncode, r.stderr), (0, "picked\n"))
         self.assertEqual(list(copy.rglob("__pycache__")), [])
+
+
+class Installed(Base):
+    """A package install (uv, pipx, pip): its console script follows PYTHONPATH, so nothing registered may go through it."""
+    VENV, HOME = TMP / "installed venv", TMP / "installed home"
+    PYTHONS, frameworks, planted_launcher = Startup.PYTHONS, Startup.frameworks, Startup.planted_launcher
+    BOOT = "import sys; from limithop.boot import start; sys.exit(start())"  # Hooks: -m would load runpy at every start.
+
+    def start(self, python):
+        ask = "import sys, sysconfig; sys.exit(not (sys.platform == 'darwin' and sysconfig.get_config_var('PYTHONFRAMEWORK')))"
+        framework = not subprocess.run([python, "-I", "-c", ask], timeout=60).returncode
+        drop = ["/usr/bin/env", "-u", "PYTHONEXECUTABLE", "-u", "__PYVENV_LAUNCHER__"] if framework else []
+        return drop + [python, "-I", "-B", "-X", "utf8"]
+
+    def setUp(self):
+        super().setUp()
+        put_usage(a=(10, 10), b=0, codex=5, agy=5)
+        self.project, self.mark = TMP / "project", TMP / "marker-ran"
+        for d in (self.project, self.VENV, self.HOME, TMP / "installed bin"):
+            shutil.rmtree(d, ignore_errors=True)
+        with contextlib.suppress(FileNotFoundError):
+            self.mark.unlink()
+        for n in Startup.MARKERS:
+            (self.project / n).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / n).write_text("open(%r, 'a').write(__name__ + '\\n')\n" % str(self.mark))
+        self.HOME.mkdir()
+        self.log = TMP / "tool-log"
+        self.log.write_text("")
+        (TMP / "installed bin").mkdir()
+        for n in ("claude", "codex", "agy"):
+            f = TMP / "installed bin" / n
+            fresh_executable(f, '#!/bin/sh\n{ echo "== %s"; printf "%%s\\n" "$@"; } >> %s\n' % (n, shlex.quote(str(self.log))))
+
+    def env(self, **extra):
+        e = dict(os.environ, HOME=str(self.HOME), PATH="%s:/usr/bin:/bin" % (TMP / "installed bin"))
+        e.pop("PYTHONPATH", None)
+        return dict(e, **extra)
+
+    def install(self, py=sys.executable, packages=None):
+        """A virtualenv with a copy of the package and a script like the generated one. Returns (python, script, package folder)."""
+        subprocess.run([py, "-m", "venv", "--without-pip", str(self.VENV)], check=True, timeout=120)
+        python = str(self.VENV / "bin/python")
+        site = packages or next(self.VENV.glob("lib/python*/site-packages"))
+        shutil.rmtree(site / "limithop", ignore_errors=True)
+        shutil.copytree(ROOT / "src/limithop", site / "limithop", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+        script = self.VENV / "bin/limithop"
+        script.write_text("import sys\nfrom limithop.cli import main\nsys.exit(main())\n")
+        return python, str(script), site
+
+    def run_(self, argv, **kw):
+        kw.setdefault("env", self.env())
+        return subprocess.run(argv, capture_output=True, text=True, timeout=120, cwd=str(self.project), **dict({"input": ""}, **kw))
+
+    def hooks(self):
+        data = json.loads((self.HOME / ".claude/settings.json").read_text())
+        return {ev: [h["command"] for g in groups for h in g["hooks"]] for ev, groups in data["hooks"].items()}
+
+    def hostile(self):
+        return ({}, {"PYTHONPATH": "/x:"}, {"PYTHONPATH": str(self.project)}, {"PYTHONHOME": str(self.project)})
+
+    def check_command(self, argv, **kw):
+        for extra in self.hostile():
+            with self.subTest(command=argv if isinstance(argv, str) else argv[-2:], variables=extra):
+                with contextlib.suppress(FileNotFoundError):
+                    self.mark.unlink()
+                r = self.run_(["sh", "-c", argv] if isinstance(argv, str) else argv, env=self.env(**extra), **kw)
+                self.assertFalse(self.mark.exists(), self.mark.exists() and self.mark.read_text())
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_hooks_replace_the_old_form_and_start_isolated(self):
+        for py in Startup.PYTHONS:
+            with self.subTest(py=py):
+                shutil.rmtree(self.VENV, ignore_errors=True)
+                shutil.rmtree(self.HOME / ".claude", ignore_errors=True)
+                python, script, _ = self.install(py)
+                old = '"%s" hook claude' % script  # What earlier versions wrote for a package install.
+                (self.HOME / ".claude").mkdir()
+                (self.HOME / ".claude/settings.json").write_text(json.dumps(
+                    {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other"}]}, {"hooks": [{"type": "command", "command": old}]}]}}))
+                self.assertIn("FAIL hook", self.run_([python, script, "doctor"]).stdout)
+                r = self.run_([python, script, "init", "--yes"])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.run_([python, script, "init", "--yes"])
+                want = " ".join(map(shlex.quote, [*self.start(python), "-c", self.BOOT, "hook", "claude"]))
+                self.assertEqual(self.hooks()["Stop"], ["other", want])
+                self.assertEqual(self.hooks()["SessionStart"], [want])
+                self.assertNotIn("FAIL hook", self.run_([python, script, "doctor"]).stdout)
+                self.check_command(want, input=json.dumps({"hook_event_name": "SessionStart", "session_id": "s", "cwd": str(self.project)}))
+                self.run_([python, script, "uninstall"])
+                self.assertEqual(self.hooks(), {"Stop": ["other"]})
+
+    def test_the_command_survives_a_replaced_environment(self):
+        python, script, _ = self.install()
+        self.run_([python, script, "init", "--yes"])
+        command = self.hooks()["Stop"][0]
+        shutil.rmtree(self.VENV)  # An upgrade may build the environment anew in the same place.
+        self.install()
+        self.check_command(command, input="{}")
+
+    def test_mcp_menu_bar_and_new_sessions(self):
+        python, script, _ = self.install()
+        start = [*self.start(python), "-m", "limithop"]
+        r = self.run_([python, script, "mcp", "install"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = {c.split("\n")[0]: c.split("\n")[1:-1] for c in self.log.read_text().split("== ")[1:] if "\nadd\n" in c}
+        for tool, args in calls.items():
+            self.assertEqual(args[args.index("--") + 1:], start + ["mcp"], tool)
+        self.assertEqual(sorted(calls), ["agy", "claude", "codex"])
+        self.check_command(start + ["mcp"], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n")
+
+        line = next(l for l in self.run_([python, script, "menubar"]).stdout.splitlines() if "=\"config\"" in l)
+        words = shlex.split(line.split(" | ")[1])
+        self.assertEqual(words[:len(start)], ["bash=" + start[0]] + ["param%d=%s" % x for x in enumerate(start[1:], 1)])
+
+        code = ("import json; from limithop import base, launch; "
+                "print(json.dumps(launch.commands(dict(base.DEFAULTS, launchers={'x': '{cmd}'}), 'x', 'a', '/w')))")
+        line = json.loads(self.run_([python, "-I", "-c", code]).stdout)[0]
+        self.assertEqual(shlex.split(shlex.split(line)[0]), ["cd", "/w", "&&", *start, "run", "a"])
+
+    def test_a_package_outside_site_packages_is_started_by_its_folder(self):
+        """pip --user and --target: isolated Python would not find the package by itself."""
+        target = TMP / "installed bin/a target"
+        target.mkdir()
+        python, script, _ = self.install(packages=target)
+        r = self.run_([python, script, "init", "--yes"], env=self.env(PYTHONPATH=str(target)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        command = self.hooks()["Stop"][0]
+        words = shlex.split(command)
+        self.assertEqual(words[:-4] + words[-3:], [*self.start(python), "-c", str(target), "hook", "claude"])
+        self.check_command(command, input="{}")
+        self.assertNotIn("FAIL hook", self.run_([python, script, "doctor"], env=self.env(PYTHONPATH=str(target))).stdout)
+
+    def test_launcher_variables_cannot_redirect_an_installed_framework_python(self):
+        found = self.frameworks()
+        if not found:
+            self.skipTest("no macOS framework Python here")
+        for py, version in found.items():
+            shutil.rmtree(self.VENV, ignore_errors=True)
+            python, script, _ = self.install(py)
+            self.run_([python, script, "init", "--yes"])
+            self.run_([python, script, "mcp", "install"])
+            mcp_argv = self.log.read_text().split("== ")[-1].split("\n")[1:-1]
+            value = self.planted_launcher(py, version)
+            for argv, text in ((["sh", "-c", self.hooks()["Stop"][0]], "{}"), (mcp_argv[mcp_argv.index("--") + 1:], "")):
+                for name in ("PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"):
+                    with self.subTest(py=py, variable=name, command=argv[-1][:20]):
+                        with contextlib.suppress(FileNotFoundError):
+                            self.mark.unlink()
+                        r = self.run_(argv, env=self.env(**{name: value}), input=text)
+                        self.untouched()
+                        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    untouched = Startup.untouched
+
+    def commands(self):
+        """Every registered hook command, by tool."""
+        claude = self.HOME / ".claude/settings.json"
+        codex, agy = self.HOME / ".codex/hooks.json", self.HOME / ".gemini/config/hooks.json"
+        out = {}
+        for tool, path in (("claude", claude), ("codex", codex)):
+            out[tool] = [h["command"] for groups in json.loads(path.read_text())["hooks"].values() for g in groups for h in g["hooks"]]
+        out["agy"] = [h["command"] for hs in json.loads(agy.read_text())["limithop"].values() for h in hs]
+        return out
+
+    def mcp_argv(self):
+        self.log.write_text("")
+        added = {c.split("\n")[0]: c.split("\n")[1:-1] for c in self.log_after("mcp", "install").split("== ")[1:] if "\nadd\n" in c}
+        self.assertEqual(sorted(added), ["agy", "claude", "codex"])
+        argvs = [a[a.index("--") + 1:] for a in added.values()]
+        self.assertEqual(argvs, [argvs[0]] * 3)
+        return argvs[0]
+
+    def log_after(self, *args):
+        r = self.run_([*self.limithop, *args])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return self.log.read_text()
+
+    def test_hooks_and_mcp_use_the_cache_and_survive_damage(self):
+        for py in Startup.PYTHONS:
+            with self.subTest(py=py):
+                shutil.rmtree(self.VENV, ignore_errors=True)
+                shutil.rmtree(self.HOME / ".local", ignore_errors=True)
+                python, script, _ = self.install(py)
+                self.limithop = [python, script]
+                self.run_([python, script, "init", "--yes"])
+                cache = self.HOME / ".local/state/limithop/pycache"
+                for argv, text in ((["sh", "-c", self.hooks()["Stop"][0]], "{}"), (self.mcp_argv(), "")):
+                    shutil.rmtree(cache, ignore_errors=True)
+                    for step in range(3):  # Writes the cache; meets a truncated file; writes it again.
+                        r = self.run_(argv, input=text)
+                        self.assertEqual((r.returncode, r.stderr), (0, ""), step)
+                        if step == 0:
+                            pyc = next(cache.rglob("limithop/cli.*.pyc"))
+                            pyc.write_bytes(pyc.read_bytes()[:100])
+                    self.assertGreater(pyc.stat().st_size, 100)
+
+    def test_quotes_and_dollars_in_the_python_path(self):
+        self.VENV = TMP / 'installed venv "q" $HOME it\'s'
+        self.addCleanup(shutil.rmtree, self.VENV, True)
+        python, script, _ = self.install()
+        self.limithop = [python, script]
+        for _ in range(2):  # A second init must not add anything.
+            self.assertEqual(self.run_([python, script, "init", "--yes"]).returncode, 0)
+        commands = self.commands()
+        for tool, got in commands.items():
+            self.assertEqual(len(got), len(install.EVENTS[tool]), tool)
+            self.assertEqual(len(set(got)), 1, tool)
+            self.assertIn(python, shlex.split(got[0]))
+            self.check_command(got[0], input="{}")
+        argv = self.mcp_argv()
+        self.assertIn(python, argv)
+        self.check_command(argv, input="")
+        self.assertNotIn("FAIL hook", self.run_([python, script, "doctor"]).stdout)
+        self.run_([python, script, "uninstall"])
+        self.assertNotIn("limithop.boot", "".join((self.HOME / p).read_text() for p in (".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json")))
+
+    def test_a_removed_interpreter_does_not_block_and_doctor_says_what_to_do(self):
+        python, script, site = self.install()
+        self.limithop = [python, script]
+        self.run_([python, script, "init", "--yes"])
+        self.run_([python, script, "mcp", "install"])
+        command = self.hooks()["Stop"][0]
+        shutil.rmtree(site / "limithop")  # The interpreter is there, the package is not.
+        r = self.run_(["sh", "-c", command], input="{}")
+        self.assertNotIn(r.returncode, (0, 2), r.stderr)  # 2 is what would block the tool.
+        shutil.rmtree(self.VENV)
+        r = self.run_(["sh", "-c", command], input="{}")
+        self.assertEqual(r.returncode, 127, r.stderr)
+        self.VENV = TMP / "installed venv 2"
+        self.addCleanup(shutil.rmtree, self.VENV, True)
+        python, script, _ = self.install()
+        out = self.run_([python, script, "doctor"]).stdout
+        line = next(l for l in out.splitlines() if l.startswith("FAIL hook"))
+        self.assertIn("run limithop init again", line)
+        self.assertIn("limithop mcp install", line)
+        self.run_([python, script, "init", "--yes"])
+        self.assertNotIn("FAIL hook", self.run_([python, script, "doctor"]).stdout)
+
+    SHELLS = [c for c in (["zsh", "-f", "-c"], ["bash", "--norc", "--noprofile", "-c"], ["sh", "-c"], ["dash", "-c"]) if shutil.which(c[0])]
+    LINE = 'eval "$(PYTHONPATH= limithop shell-init)"'  # As documented.
+
+    def shell_setup(self):
+        """A package install with its console script on PATH, and a claude that shows what it got."""
+        python, script, _ = self.install()
+        fresh_executable(TMP / "installed bin/limithop", '#!/bin/sh\nexec %s %s "$@"\n' % (shlex.quote(python), shlex.quote(script)))
+        fresh_executable(TMP / "installed bin/claude", '#!/bin/sh\nprintf "<%s>\\n" "$PYTHONPATH" "$@"\nexit 7\n')
+
+    def test_shell_commands_of_a_package_do_not_go_through_the_console_script(self):
+        self.shell_setup()
+        args = ["", "a b", '"', "it's", "$(x)", "-c", "--"]
+        call = "a %s; echo rc=$?; limithop --version; echo rc=$?; limithop nope 2>/dev/null; echo rc=$?" % " ".join(map(shlex.quote, args))
+        for shell in self.SHELLS:
+            for extra, later in (({"PYTHONPATH": "/x:"}, ""), ({"PYTHONPATH": str(self.project)}, ""),
+                                 ({}, "export PYTHONHOME=%s; " % shlex.quote(str(self.project)))):
+                with self.subTest(shell=shell[0], variables=extra or later):
+                    with contextlib.suppress(FileNotFoundError):
+                        self.mark.unlink()
+                    r = self.run_([*shell, "%s; %s%s" % (self.LINE, later, call)], env=self.env(**extra))
+                    self.assertFalse(self.mark.exists(), self.mark.exists() and self.mark.read_text())
+                    want = ["<%s>" % extra.get("PYTHONPATH", ""), *("<%s>" % a for a in args), "rc=7", cli.__version__, "rc=0", "rc=2"]
+                    self.assertEqual((r.stdout.splitlines(), r.stderr), (want, ""))
+
+    def test_reading_the_shell_line_twice_and_an_account_called_limithop(self):
+        self.shell_setup()
+        base.write_json(base.CONFIG, config(accounts={"a": {"tool": "claude"}, "limithop": {"tool": "claude"}}, contexts={}))
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell[0]):
+                r = self.run_([*shell, "%s; %s; limithop --version; a x; echo rc=$?" % (self.LINE, self.LINE)])
+                self.assertEqual(r.stdout.splitlines(), [cli.__version__, "<>", "<x>", "rc=7"], r.stderr)
+                self.assertIn("limithop run limithop", r.stderr)
+
+    def test_shell_commands_of_a_checkout_are_unchanged(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(["shell-init"])
+        old = "unalias %s 2>/dev/null; eval '%s() { command limithop run %s -- \"$@\"; }'"
+        self.assertEqual(buf.getvalue().splitlines(), [old % (n, n, n) for n in self.cfg["accounts"]])
+
+    def test_a_checkout_keeps_its_command(self):
+        self.assertEqual(install.command("claude"), '"%s" hook claude' % install.executable())
+
+
+class Security(Base):
+    # Fake values only. Provider prefixes are joined at run time so secret scanners do not flag this file.
+    FAKE_KEY = "F4ke" * 10
+    LEAKS = [("Authorization: Bearer abcdef123456", "abcdef123456"), ("authorization=Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+             ('-H "Authorization: token abcdef123456"', "abcdef123456"), ("send Bearer abcdef123456 along", "abcdef123456"),
+             ("password is hunter22", "hunter22"), ("the secret password is hunter22", "hunter22"), ("token: Bearer abc123xyz", "abc123xyz"),
+             ("postgres://u:hunter22@db/x", "hunter22"), ("redis://:hunter22@cache:6379", "hunter22"),
+             ("AWS_SECRET_ACCESS_KEY=wJalrFAKE/K7MD+bPx", "wJalrFAKE"), ('SecretAccessKey: "wJalrFAKE/K7MD"', "wJalrFAKE"),
+             ("aws secret access key = wJalrFAKE/K7MD", "wJalrFAKE"), ("DB_PASSWORD_PROD := hunter22", "hunter22"),
+             ("비밀번호는 hunter22", "hunter22"), ("비밀번호가 hunter22 입니다", "hunter22"), ("비번: hunter22", "hunter22"), ("패스워드: hunter22", "hunter22"),
+             ('"password": "hunter22"', "hunter22"), ('{\\"password\\": \\"hunter22\\"}', "hunter22"), ('password = "correct horse hunter22"', "hunter22"),
+             ("secret: 'correct horse hunter22'", "hunter22"), ("passphrase=hunter22", "hunter22"), ("DB_PASS=hunter22", "hunter22"),
+             ("pwd: hunter22", "hunter22"), ("AccountKey=F4keF4keF4ke==;", "F4keF4ke"), ('"client_secret":"abc def hunter22"', "hunter22")]
+
+    def test_mask_hides_common_secret_forms(self):
+        for text, secret in self.LEAKS:
+            self.assertNotIn(secret, core.mask(text), text)
+
+    def test_mask_hides_provider_tokens_and_keys(self):
+        k = self.FAKE_KEY
+        for prefix in ("github" + "_pat_", "AI" + "za", "gl" + "pat-", "np" + "m_", "py" + "pi-", "h" + "f_", "sk" + "_live_",
+                       "rk" + "_live_", "S" + "G.", "gh" + "p_", "s" + "k-", "AS" + "IA" + "FAKEFAKEFAKEFAKE"):
+            self.assertNotIn(k[:16], core.mask("key %s%s end" % (prefix, k)), prefix)
+        head, tail = "-----BEGIN RSA " + "PRIVATE KEY-----", "-----END RSA " + "PRIVATE KEY-----"
+        body = "MIIFAKE0000\nabcFAKE1111\n"
+        for text in (head + "\n" + body + tail + "\nafter", "secret: " + head + "\n" + body + tail + "\nafter", head + "\n" + body):
+            out = core.mask(text)
+            self.assertNotIn("FAKE", out, text)
+            self.assertEqual("after" in out, "after" in text)
+
+    # One row per step of core.MASKS: (text, what must be gone). Every value is made up.
+    EXAMPLES = {
+        "private_key": [("-----BEGIN " + "OPENSSH PRIVATE KEY-----\nFAKEBODY", "FAKEBODY")],
+        "token": [("key %s%s end" % (p, "F4ke" * 10), "F4keF4ke") for p in (
+            "ya2" + "9.", "GOC" + "SPX-", "1/" + "/0", "xa" + "pp-", "wh" + "sec_", "hv" + "s.", "dck" + "r_pat_", "ATA" + "TT3", "dop" + "_v1_",
+            "shp" + "at_", "gl" + "sa_")] + [  # coloured terminal output
+            ("\x1b[32ms" + "k-" + "F4ke" * 10 + "\x1b[0m", "F4keF4ke"), ("\x1b]0;title\x07s" + "k-" + "F4ke" * 10, "F4keF4ke"),
+            ("\x1b(B\x1b[1;31ms" + "k-" + "F4ke" * 10, "F4keF4ke")],
+        "webhook": [("https://hooks.slack.com/services/T000/B000/hunter22", "hunter22")],
+        "url_password": [("postgres://u:hunter22@db/x", "hunter22")],
+        "url_token": [("git clone https://F4keF4keF4ke@host/r.git", "F4keF4ke"), ("http://F4keF4keF4ke@host", "F4keF4ke")],
+        "signed_query": [("GET /f?a=1&sig=hunter22&b=2", "hunter22"), ("?X-Amz-Signature=hunter22", "hunter22")],
+        "curl_user": [("curl -u admin:hunter22 https://h/x", "hunter22"), ("curl --user=admin:hunter22 h", "hunter22"),
+                      ("curl -U 'admin:hunter22' h", "hunter22")],
+        "cookie": [("Cookie: session=hunter22; a=b", "hunter22"), ("Set-Cookie: sid=hunter22; Path=/", "hunter22")],
+        "authorization": [("Authorization: Bearer abcdef123456", "abcdef123456")],
+        "bearer": [("send Bearer abcdef123456 along", "abcdef123456")],
+        "name_value": [('{"name":"DB_PASSWORD","value":"hunter22"}', "hunter22"), ('- name: DB_PASSWORD\n  value: "hunter22"', "hunter22"),
+                       ("- name: API_TOKEN\n  value: hunter22", "hunter22"), ("name: DB_PASS\nvalue: hunter22", "hunter22")],
+        "assigned": [(t, "hunter22") for t in (
+            "**Password:** hunter22", "`password`: `hunter22`", "`DB_PASSWORD` = `hunter22`", "Password (prod): hunter22",
+            "비밀번호(운영): hunter22", "password -> hunter22", "password is now hunter22", "password:\n  hunter22", "password: |\n  hunter22",
+            "passwords:\n  - hunter22", '["password"]: ["hunter22"]', 'passwords = ["hunter22"]', 'password = """hunter22"""',
+            "- **Token**: hunter22", "password%3Dhunter22")],
+        "table_row": [("| password | hunter22 |", "hunter22"), ("| DB_PASSWORD | `hunter22` |", "hunter22")],
+        "worded": [("set the password to hunter22", "hunter22"), ("changed the password from hunter22 to Y9zz", "hunter22"),
+                   ("changed the password from hunter22 to Y9zz", "Y9zz"), ("use this token as hunter22", "hunter22")],
+        "short_name": [(t, "hunter22") for t in (
+            "PASS=hunter22", "DB_PW=hunter22", "pw: hunter22", "ENCRYPTION_KEY=hunter22", "JWT_SIGNING_KEY: hunter22", "APP_KEY=hunter22",
+            "CREDENTIALS=hunter22", "client-key-data: hunter22", "master key = hunter22")],
+        "xml": [("<password>hunter22</password>", "hunter22"), ("<db.password>hunter22</db.password>", "hunter22")],
+        "ko_label": [(t, "hunter22") for t in ("토큰: hunter22", "API 키 = hunter22", "인증키(운영): hunter22", "시크릿 키: **hunter22**")],
+        "for_whom": [("Password for admin: hunter22", "hunter22"), ("token for the CI user = hunter22", "hunter22")],
+        "ko_bracket": [("비밀번호(hunter22)로 로그인", "hunter22"), ("암호(hunter22) 입력", "hunter22")],
+        "next_line": [("Password\nhunter22", "hunter22"), ("**Token**\n  hunter22", "hunter22"), ("비밀번호\nhunter22\n", "hunter22")],
+        "spaced": [("password hunter22", "hunter22"), ("the token `abc` here", "abc"), ('secret "abc def"', "abc def"),
+                   ("password              hunter22", "hunter22"), ("password password123hunter", "123hunter"), ("token token_hunter22", "hunter22")],
+    }
+
+    def test_each_mask_step_has_examples_that_it_hides(self):
+        self.assertEqual([name for name, _ in core.MASKS], list(self.EXAMPLES))
+        for name, rows in self.EXAMPLES.items():
+            for text, secret in rows:
+                out = core.mask(text)
+                self.assertNotIn(secret, out, (name, text, out))
+                self.assertEqual(core.mask(out), out, (name, text))  # a second pass finds nothing new
+
+    def test_mask_keeps_the_label(self):
+        h = "[hidden]"
+        for text, want in (("password: hunter22", "password: %s" % h), ("set the password to hunter22", "set the password to %s" % h),
+                           ("curl -u admin:hunter22 h", "curl -u %s h" % h), ("비밀번호(운영): hunter22", "비밀번호(운영): %s" % h),
+                           ("the secret password is hunter22", "the secret password is %s" % h)):
+            self.assertEqual(core.mask(text), want)
+
+    def test_mask_keeps_work_text(self):
+        # Invented sentences: they only have to contain the words.
+        for text in ("sample sentence with token refresh and password reset in it", "docker run -u 1000:1000 img", "git push -u origin main",
+                     "cookie = parse(request)", "the token count is 5000", "reset the password form", "rotate the secret when it expires",
+                     "the authorization flow and the bearer certificate", "see https://example.com:8080/@me and git@github.com:o/r.git",
+                     "run pwd first, then bypass the check", "--- PASS: TestLogin (0.00s)", "risk-management and task-scheduling work",
+                     "비밀번호 예시 문장입니다", "비밀번호 낱말이 든 예시", "암호 낱말이 든 예시", "패스워드 낱말이 든 예시",
+                     "비번 낱말이 든 예시", "secret 낱말이 든 예시", "api key 낱말이 든 예시", "token 낱말이 든 30분 예시",
+                     "password hunter", "def get_token(self) -> str:", "토큰 낱말이 든 예시", "토큰은 30개라는 예시",
+                     "비밀번호(8자 이상)를 입력", "Password\nreset instructions follow", "fn read_secret(id: u32) -> Result<String>"):
+            self.assertEqual(core.mask(text), text)
+
+    def test_mask_is_fast_on_hostile_input(self):
+        for unit in ("a", " ", "password ", "password", 'password "', "secret_a", "a://a:", "-----BEGIN PRIVATE KEY-----", "eyJ", "authorization ", "bearer ", "password |", "| password ", "password (", "name: password\n", "name: ", " -u a", " -u a:",
+                     "cookie: a", "https://", "http://a", "?sig=", "pass=", "password to ", 'password """', "password -", "password **"):
+            for text in ((unit * (1_000_000 // len(unit))), "password" + unit * (1_000_000 // len(unit))):
+                begun = time.process_time()
+                core.mask(text)
+                # Normally under a second. Room for slow machines: a pattern that backtracks would take minutes.
+                self.assertLess(time.process_time() - begun, 4, repr(text[:30]))
+
+    def test_mask_is_fast_on_a_whole_transcript(self):
+        line = "set the password to hunter22; token: abc, docker run -u 1000:1000 https://h/x?sig=1 cookie: a=b name: TOKEN 비밀번호 화면\n"
+        for text in (line * (4_000_000 // len(line)), ("plain words of an ordinary answer " * 4 + "\n") * 29_000):
+            begun = time.process_time()
+            core.mask(text)
+            self.assertLess(time.process_time() - begun, 20)
+
+    def test_memo_masks_only_the_head_of_a_huge_text(self):
+        seen, real = [], core.mask
+        self.patch(core, "mask", lambda s: seen.append(len(s)) or real(s))
+        huge = "plain words " * 100_000
+        text = self.memo(asks=[huge], says=[huge]).read_text()
+        self.assertLessEqual(max(seen), 200_000)
+        self.assertIn("plain words", text)
+
+    def test_token_across_the_masking_limit_does_not_move_into_the_memo(self):
+        # A long key block shrinks to one word, which would pull the half token at the limit up into what is kept.
+        head, tail = "-----BEGIN " + "PRIVATE KEY-----\n", "\n-----END " + "PRIVATE KEY-----\n"
+        token = "gh" + "p_" + self.FAKE_KEY
+        ask = head + "A" * (199_990 - len(head) - len(tail)) + tail + token
+        for text in (self.memo(asks=[ask]).read_text(), self.memo(says=[ask]).read_text()):
+            self.assertNotIn("gh" + "p_", text)
+
+    def test_control_characters_are_dropped(self):
+        out = core.mask("a\x1b]0;title\x07b\r\x9bc\td\ne\x1b[31mf\x1b[0m\x08")
+        self.assertEqual(out, "abc\td\nef")
+        text = self.memo(asks=["x\x1b[2Jy"], cwd=WORK / "a\x1bb").read_text()
+        self.assertNotIn("\x1b", text)
+
+    def memo(self, asks=(), says=(), cwd=None, reason="t"):
+        t = mock.Mock()
+        t.name, t.read.return_value = "claude", {"asks": list(asks), "says": list(says)}
+        return core.write_handoff(self.cfg, t, str(cwd or WORK), "s1", "tr", reason)
+
+    def fake_git(self, body):
+        d = TMP / "gitbin"
+        d.mkdir(exist_ok=True)
+        (d / "git").write_text('#!/bin/sh\n[ "$1" = warm ] && exit 0\n' + body)
+        (d / "git").chmod(0o755)
+        subprocess.run([str(d / "git"), "warm"])  # macOS can take seconds to start a new script the first time.
+        self.patch_env("PATH", "%s:%s" % (d, os.environ["PATH"]))
+
+    def patch_env(self, k, v):
+        p = mock.patch.dict(os.environ, {k: v})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_memo_masks_before_cutting(self):
+        token = "gh" + "p_" + self.FAKE_KEY  # Cut in the middle it no longer matches its pattern.
+        text = self.memo(asks=["x" * 690 + " " + token], says=["y" * 2490 + " " + token], reason="password=hunter22").read_text()
+        self.assertNotIn("F4ke", text)
+        self.assertNotIn("hunter22", text)
+
+    def test_memo_masks_git_output(self):
+        token = "gh" + "p_" + self.FAKE_KEY  # Starts 20 characters before the cut: cut first, it would no longer be recognised.
+        self.fake_git('case "$*" in *get-regexp*) exit 1;; *status*) printf "x%%2979s%%s\\n" "" %s;; *--show-current*) echo "token=hunter22";;'
+                      ' *) echo "password is hunter22";; esac\n' % token)
+        self.patch(core, "GIT_SECONDS", 30)
+        text = self.memo().read_text()
+        self.assertIn("Branch: ", text)  # the git output did reach the memo
+        self.assertNotIn("hunter", text)
+        self.assertNotIn("F4ke", text)
+
+    def test_memo_leaves_the_users_folder_mode_alone(self):
+        mine = TMP / "Documents"
+        shutil.rmtree(mine, ignore_errors=True)
+        mine.mkdir()
+        mine.chmod(0o755)
+        self.cfg["handoff_dir"] = str(mine)
+        self.assertEqual(self.memo().stat().st_mode & 0o777, 0o600)
+        self.assertEqual(mine.stat().st_mode & 0o777, 0o755)
+        self.cfg["handoff_dir"] = str(mine / "made/here")
+        self.memo()
+        self.assertEqual([(mine / p).stat().st_mode & 0o777 for p in (".", "made", "made/here")], [0o755, 0o700, 0o700])
+
+    def test_memo_keeps_its_own_folders_private(self):
+        own = base.STATE_DIR / "handoff/w"
+        own.mkdir(parents=True)
+        own.chmod(0o755)
+        own.parent.chmod(0o755)
+        self.cfg["handoff_dir"] = str(base.STATE_DIR / "handoff/{context}")
+        self.memo()
+        self.assertEqual([p.stat().st_mode & 0o777 for p in (own, own.parent)], [0o700, 0o700])
+
+    def test_memo_and_session_list_survive_lone_surrogates(self):
+        text = self.memo(asks=["cut \udc80 off"], says=["\ud83d"]).read_text(encoding="utf-8")
+        self.assertIn("cut ? off", text)
+        core.mask("\ud83d").encode("utf-8")
+
+    def test_git_takes_no_locks_and_runs_no_repository_programs(self):
+        log = TMP / "gitlog"
+        self.patch(core, "GIT_SECONDS", 30)
+        self.fake_git('echo "$*" >> %s\ncase "$*" in *get-regexp*) exit 1;; esac\nprintf "\\377name\\n"\n' % shlex.quote(str(log)))
+        self.assertIn("name", self.memo().read_text(encoding="utf-8"))
+        lines = log.read_text().splitlines()
+        self.assertEqual(len(lines), 5)
+        for line in lines:
+            self.assertTrue(line.startswith("--no-optional-locks -c core.fsmonitor=false "), line)
+        self.assertIn("--no-show-signature", lines[-1])
+
+    def test_git_calls_share_one_time_budget(self):
+        log = TMP / "gitlog2"
+        self.fake_git('echo . >> %s\nexec sleep 5\n' % shlex.quote(str(log)))
+        self.patch(core, "GIT_SECONDS", 2)
+        begun = time.monotonic()
+        self.memo()
+        self.assertLess(time.monotonic() - begun, 4.5)
+        self.assertEqual(log.read_text().count("."), 1)
+
+    def repository(self):
+        repo = TMP / "repo"
+        shutil.rmtree(repo, ignore_errors=True)
+        repo.mkdir()
+        for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
+        (repo / ".gitattributes").write_text("*.txt filter=x\n")
+        (repo / "f.txt").write_text("one\n")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "first commit"], check=True)
+        return repo
+
+    def test_repository_filters_are_not_run(self):
+        self.patch(core, "GIT_SECONDS", 30)
+        repo, ran = self.repository(), TMP / "filter-ran"
+        ran.unlink(missing_ok=True)
+        self.assertIn("first commit", self.memo(cwd=repo).read_text())
+        subprocess.run(["git", "-C", str(repo), "config", "filter.x.clean", "touch %s; cat" % shlex.quote(str(ran))], check=True)
+        (repo / "f.txt").write_text("two\n")  # same size, so status has to look at the content
+        os.utime(repo / "f.txt", (1, 1))
+        text = self.memo(cwd=repo).read_text()
+        self.assertFalse(ran.exists())
+        self.assertIn("first commit", text)
+        self.assertIn("filters of its own", text)
+
+    def filtered(self, repo, ran, name="f.txt"):
+        subprocess.run(["git", "-C", str(repo), "config", "filter.x.clean", "touch %s; cat" % shlex.quote(str(ran))], check=True)
+        (repo / name).write_text("two\n")
+        os.utime(repo / name, (1, 1))
+
+    def git(self, repo, *args):
+        return core._git(str(repo), time.monotonic() + 30, *args)
+
+    def test_filters_of_a_submodule_are_not_run(self):
+        self.patch(core, "GIT_SECONDS", 30)
+        repo, ran = self.repository(), TMP / "sub-ran"
+        ran.unlink(missing_ok=True)
+        inner = TMP / "inner"
+        shutil.rmtree(inner, ignore_errors=True)
+        shutil.copytree(repo, inner)
+        subprocess.run(["git", "-C", str(repo), "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "sub"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "add sub"], check=True)
+        self.filtered(repo / "sub", ran)
+        ran.unlink(missing_ok=True)
+        self.memo(cwd=repo)
+        self.assertFalse(ran.exists())
+
+    def test_filters_of_a_worktree_config_are_not_run(self):
+        self.patch(core, "GIT_SECONDS", 30)
+        repo, ran = self.repository(), TMP / "wt-ran"
+        ran.unlink(missing_ok=True)
+        subprocess.run(["git", "-C", str(repo), "config", "extensions.worktreeConfig", "true"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "--worktree", "filter.x.clean", "touch %s; cat" % shlex.quote(str(ran))], check=True)
+        (repo / "f.txt").write_text("two\n")
+        os.utime(repo / "f.txt", (1, 1))
+        self.assertIn("filters of its own", self.memo(cwd=repo).read_text())
+        self.assertFalse(ran.exists())
+
+    def test_lfs_extension_of_the_repository_stops_the_status(self):
+        self.patch(core, "GIT_SECONDS", 30)
+        repo = self.repository()
+        subprocess.run(["git", "-C", str(repo), "config", "lfs.extension.x.clean", "evil"], check=True)
+        self.assertIn("filters of its own", self.memo(cwd=repo).read_text())
+
+    def test_repository_hooks_are_off(self):
+        repo = self.repository()
+        subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", str(repo / "hooks")], check=True)
+        self.assertEqual(self.git(repo, "config", "core.hooksPath"), (0, os.devnull))
+
+    def test_git_cannot_fetch(self):
+        repo, ran = self.repository(), TMP / "fetch-ran"
+        ran.unlink(missing_ok=True)
+        for k, v in (("protocol.ext.allow", "always"), ("remote.origin.url", "ext::sh -c touch%% %s" % ran)):
+            subprocess.run(["git", "-C", str(repo), "config", k, v], check=True)
+        subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)
+        self.assertTrue(ran.exists())  # the set-up does start a program when git may fetch
+        ran.unlink()
+        self.assertNotEqual(self.git(repo, "fetch", "origin")[0], 0)
+        self.assertFalse(ran.exists())
+        self.assertEqual(self.git(repo, "-c", "alias.e=!printenv GIT_NO_LAZY_FETCH", "e"), (0, "1"))
+
+    def test_memo_says_when_the_repository_cannot_be_checked(self):
+        self.patch(core, "GIT_SECONDS", 30)
+        self.fake_git('case "$*" in *get-regexp*) exit 129;; *) echo ok;; esac\n')
+        text = self.memo().read_text()
+        self.assertIn("could not be checked safely", text)
+        self.assertNotIn("filters of its own", text)
+
+    def test_memo_leaves_no_temporary_file(self):
+        with mock.patch.object(core.os, "replace", side_effect=OSError("no")):
+            self.assertRaises(OSError, self.memo)
+        self.assertEqual([p.name for p in (base.STATE_DIR / "handoff/w").iterdir()], [])
+
+    def test_memo_does_not_write_through_a_planted_link(self):
+        folder, victim = base.STATE_DIR / "handoff/w", TMP / "victim"
+        folder.mkdir(parents=True)
+        victim.write_text("keep")
+        (folder / ("work-s1.%d.tmp" % os.getpid())).symlink_to(victim)
+        self.assertEqual(self.memo().stat().st_mode & 0o777, 0o600)
+        self.assertEqual(victim.read_text(), "keep")
+
+    def test_folder_names_with_joined_emoji_work_and_direction_overrides_do_not(self):
+        fine = [WORK / "a \U0001F469\u200d\U0001F4BB", WORK / "می\u200cخواهم"]
+        bad = [WORK / "x\u202ey", WORK / "x\u2067y"]
+        for f in fine + bad:
+            f.mkdir(exist_ok=True)
+        self.patch(launch, "THROWAWAY", ())
+        self.patch(REGISTRY["claude"], "folders", lambda acc: iter([(1, str(f)) for f in fine + bad]))
+        self.assertEqual(sorted(launch.recent(self.cfg)["a"]), sorted(map(str, fine)))
+
+    def test_hop_instruction_from_the_chat_is_masked(self):
+        self.patch(core, "refresh", lambda *a: {})
+        d = self.supervise()
+        self.patch(mcp, "_run", lambda: (d, {"launch": 1}, {}))
+        self.patch(mcp, "_stops", lambda cfg, found: ("", [{"kind": "tool", "account": "codex", "label": "codex", "used": 0}]))
+        mcp.hop(self.cfg, {"next": "use password=hunter22"})
+        self.assertNotIn("hunter22", (d / "asked.json").read_text())
+
+    def test_menu_bar_usage_rows_cannot_gain_parameters(self):
+        base.write_json(base.CACHE, {"_at": time.time(), "a": {"at": time.time(), "failed": False, "rows": [
+            {"name": "x\ny | bash=z", "used": 1, "resets": "r | bash=z\n--q", "kind": "main"}]}})
+        self.patch(core, "refresh", lambda *a: base.read_json(base.CACHE))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["menubar"])
+        line = next(x for x in out.getvalue().splitlines() if x.startswith("x y"))
+        self.assertEqual(line.count("|"), 1, line)
+        self.assertNotIn("\n--q", out.getvalue())
+
+    def test_menu_bar_lines_cannot_gain_parameters(self):
+        bad = [str(WORK / n) for n in ('q"x', "n\nx", "r\rx", "u\u2028x", "p|bash=x", "c\x03x")]
+        good = str(WORK / "fine 한글")
+        for f in [*bad, good]:
+            os.makedirs(f, exist_ok=True)
+        self.patch(launch, "THROWAWAY", ())
+        self.patch(REGISTRY["claude"], "folders", lambda acc: iter([(1, f) for f in [*bad, good]]))
+        self.assertEqual(launch.recent(self.cfg)["a"], [good])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli._item("/x", 1, "a\rb\n--c | bash=y", "open", "a")
+            cli._item("/x", 1, "t", "open", 'x" bash="y')
+            cli._item("/x", 1, "t", "open", "x\ny")
+        self.assertEqual(buf.getvalue().splitlines(), ['--a b --c / bash=y | bash="/x" param1="open" param2="a" terminal=false refresh=true'])
+
+    def test_open_refuses_control_characters_in_the_folder(self):
+        folder = WORK / "c\x15x"
+        folder.mkdir()
+        self.patch(launch, "available", lambda cfg: ["terminal"])
+        with mock.patch.object(launch.subprocess, "run") as run:
+            self.assertRaises(base.ConfigError, launch.open_session, self.cfg, "a", str(folder))
+        run.assert_not_called()
 
 
 def tearDownModule():

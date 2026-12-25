@@ -1,27 +1,43 @@
-<p align="center"><img src="docs/logo.svg" width="96" alt="limithop logo"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/synkle/limithop/main/docs/logo.svg" width="96" alt="limithop logo"></p>
 
 # limithop
 
-**Your coding agent is at 91%. limithop moves your next prompt to another model, Codex or Antigravity before you hit the wall.**
+**Claude Code runs into its usage limit in the middle of a task. limithop carries the task on in Codex or Antigravity, so you do not have to explain it again.**
 
-By default it only switches to a fallback model on the same Claude account, which helps when only the limit of a model other than Opus is nearly full. When the account's overall limit is nearly full, it can only hop if you allowed another tool, such as Codex or agy.
+For people who use Claude Code and also have Codex or Antigravity CLI (`agy`) on the same computer. When 90% of a limit is used, your next prompt moves to the tool you allowed, with a memo of your recent requests, the last answers and the git state. You get a 10 second countdown first: Enter hops now, `n` cancels.
 
-[![test](https://github.com/synkle/limithop/actions/workflows/test.yml/badge.svg)](https://github.com/synkle/limithop/actions/workflows/test.yml)
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-
-English | [한국어](README.ko.md)
-
-![Recording: a prompt typed in Claude Code moves to Codex, which reads the memo and continues](docs/demo.svg)
+![Recording: a prompt typed in Claude Code moves to Codex, which reads the memo and continues](https://raw.githubusercontent.com/synkle/limithop/main/docs/demo.svg)
 
 <sub>A real session, with waiting time shortened. The switch threshold was lowered to 80% for the recording, because this account was at 84%.</sub>
 
-Getting blocked in the middle of a task costs more than the wait: you re-explain everything to the next tool. limithop watches the usage limits of Claude Code, Codex and Antigravity CLI (`agy`) and hops while there is still room.
+## Try it now, without waiting for a limit
+
+macOS or Linux with [uv](https://docs.astral.sh/uv/) and Python 3.9 or later. In a project folder where you have used Claude Code or Codex, run:
+
+```sh
+uv tool install git+https://github.com/synkle/limithop && limithop init --yes && limithop next
+```
+
+Pick a session, then where to continue. You need a second tool, or a Claude session on a model other than Opus.
+
+- **What it changes:** it writes `~/.config/limithop/config.json`, adds hooks to the settings of the tools you have and backs up the files that were there. Your shell file stays as it is, so skip the line it prints for now, and no automatic hop to another tool is turned on. If you set `CLAUDE_CONFIG_DIR`, it also links shared settings into that profile and copies your MCP servers there, with any keys in their settings; uninstalling does not undo that.
+- **What it sends:** your work goes nowhere until you pick another tool. That tool then reads the memo and continues unfinished work at once, without a countdown. This counts against its limit, and its company receives your recent requests and a summary of the session. The tool can also open the full transcript, which is not masked.
+- **Like it?** Run `limithop init` to choose which tools may take over near a limit and in which folders, then open a new terminal.
+- **Not for you?** `limithop uninstall`, then `uv tool uninstall limithop`. Settings, backups and memos stay in `~/.config/limithop` and `~/.local/state/limithop`: delete them yourself when you no longer need the backups.
+
+`command not found: limithop`? Run `uv tool update-shell`, which adds uv's folder to the PATH in your shell file, open a new terminal in the same folder and run `limithop init --yes && limithop next`. No uv? Use [a checkout](#install). No session in the folder yet? Run `claude`, send one prompt, leave with `/exit` and run `limithop next` again.
+
+[![test](https://github.com/synkle/limithop/actions/workflows/test.yml/badge.svg)](https://github.com/synkle/limithop/actions/workflows/test.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/synkle/limithop/blob/main/LICENSE)
+
+English | [한국어](https://github.com/synkle/limithop/blob/main/README.ko.md)
+
+## What you get
 
 - **Before the limit, not after.** At 80% it warns. At 90% your next prompt goes to an allowed place with room; if there is none, a memo is saved and you stay. A running answer is never cut off.
-- **Your prompt comes along.** The new session starts with what you just typed, plus a memo of your recent requests, the last answers and the git state.
-- **Same chat when possible.** Moving to another model on the same account resumes the same conversation.
-- **You stay in control.** A 10 second countdown: Enter hops now, `n` cancels. If the next tool fails to start, you return to the original session with your prompt.
-- **Or just ask.** With the MCP server, say "hand this to Codex" or "how much is left?" in the chat.
+- **Same chat when possible.** Moving to another model on the same account resumes the same conversation. This is all it does on its own until you allow another tool, and it helps when only the limit of a model other than Opus is nearly full.
+- **Your prompt is not lost.** If the next tool fails to start, you return to the original session with your prompt.
+- **Or just ask.** With the [MCP server](#ask-in-the-chat-mcp), say "hand this to Codex" or "how much is left?" in the chat.
 - **All limits at a glance** in the macOS menu bar or the Windows tray.
 - **Small and local.** Python standard library only, no background service, no telemetry. It never copies the tools' login passwords or tokens. If you set `email` for a Claude account, it reads the signed-in address to check it.
 
@@ -35,7 +51,7 @@ Read https://raw.githubusercontent.com/synkle/limithop/main/docs/agents.md and s
 
 It asks you before allowing hops to another company's tool and before adding the MCP server. To do it yourself:
 
-macOS and Linux, Python 3.9 or later. On Windows, see [the Windows guide](docs/windows.md).
+macOS and Linux, Python 3.9 or later. On Windows, see [the Windows guide](https://github.com/synkle/limithop/blob/main/docs/windows.md).
 
 With [uv](https://docs.astral.sh/uv/):
 
@@ -59,17 +75,9 @@ Open a new terminal and use `claude`, `codex` and `agy` as before. Hopping works
 
 **Codex users:** open `codex`, look at the limithop hooks in `/hooks` and trust them. Codex does not run new hooks until you do, and until then limithop cannot warn or hop from a Codex session (work can still be handed to Codex). After your next prompt there, `limithop doctor` says `Codex hooks: have run`.
 
-## Try it now
+## Hop by hand
 
-Automatic hops wait for 90%, and below 80% you do not even get a warning. To see a hop today, make one yourself. Open a new terminal, go to a folder where you have used Claude Code or Codex and run:
-
-```sh
-limithop next
-```
-
-You need a second tool, or a Claude session on a model other than Opus. Pick a session, then where to continue. Another model on the same account reopens the same chat and waits for you. Another tool reads a memo and continues any unfinished work at once, without a countdown: that counts against its limit, and a tool of another company receives your request and a summary of the session. No setting changes, so there is nothing to set back.
-
-No session in that folder yet? Run `claude`, send one prompt, leave with `/exit` and run `limithop next` again. In a folder you did not name during setup, it may also ask which group of folders this one belongs to. With the [MCP server](#ask-in-the-chat-mcp) you can instead say "hand this to Codex" in the chat, in a session started through limithop and if you allowed Codex for this folder.
+`limithop next` works at any time, in any terminal, in a folder that has a session. It changes no setting, so there is nothing to set back. Another model on the same account reopens the same chat and waits for you, or carries on at once if that session was stopped by a limit. In a folder you did not name during setup, it may also ask which group of folders this one belongs to. With the [MCP server](#ask-in-the-chat-mcp) you can instead say "hand this to Codex" in the chat, in a session started through limithop and if you allowed Codex for this folder.
 
 **Nothing happens on its own?** Check in `limithop status` that usage has reached 80% for a warning or 90% for a hop, that the session was started with `claude`, `codex` or `agy` in a terminal opened after setup and, for a hop to another tool, that you allowed it in this folder. With no other tool allowed, a hop also needs a Claude session on a model other than Opus and room in the account's overall limit. `limithop doctor` points out a shell line that is not active and Codex hooks that have not run.
 
@@ -142,13 +150,13 @@ Both show every account and let you change thresholds and allowed stops.
   exec "$HOME/.local/bin/limithop" menubar
   ```
 
-- **Windows:** see [the Windows guide](docs/windows.md).
+- **Windows:** see [the Windows guide](https://github.com/synkle/limithop/blob/main/docs/windows.md).
 
 On macOS each account also has **Open a new session**, with its recent folders. It opens in iTerm2, Herdr or Terminal (pick one under **Open sessions in**), and `limithop open <account> [--cwd <folder>] [--with <app>]` does the same from a shell. To use another terminal, add it to `launchers` (see [Configuration](#configuration)).
 
 ## Configuration
 
-`~/.config/limithop/config.json`. See [config.example.json](config.example.json).
+`~/.config/limithop/config.json`. See [config.example.json](https://github.com/synkle/limithop/blob/main/config.example.json).
 
 | Key | Meaning |
 |---|---|
@@ -190,6 +198,6 @@ To convert or hand over a session yourself, look at [baton](https://github.com/k
 python3 -m unittest discover -s tests
 ```
 
-No packages or accounts needed. Tool differences live in `tools.py`, the choice of the next stop in `core.py` (`auto_next`), the session swap in `run.py` and the MCP tools in `mcp.py`. Good first contributions: another agent in `tools.py`, a language next to `ko.py`, or [native Windows hopping](docs/windows.md#porting-hopping-to-native-windows).
+No packages or accounts needed. Tool differences live in `tools.py`, the choice of the next stop in `core.py` (`auto_next`), the session swap in `run.py` and the MCP tools in `mcp.py`. Good first contributions: another agent in `tools.py`, a language next to `ko.py`, or [native Windows hopping](https://github.com/synkle/limithop/blob/main/docs/windows.md#porting-hopping-to-native-windows).
 
 MIT licensed. Not affiliated with Anthropic, OpenAI or Google.

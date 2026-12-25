@@ -59,6 +59,28 @@ def command(tool: str) -> str:
     return " ".join(map(shlex.quote, [*argv, "hook", tool]))
 
 
+def same(a, b) -> bool:
+    """True if two commands differ at most in the name of one and the same Python. An environment has several (python,
+    python3) and uv starts limithop with another one after an upgrade than after the install."""
+    if a == b:
+        return True
+    if not isinstance(a, str) or not isinstance(b, str):  # shlex would read None from standard input.
+        return False
+    try:
+        x, y = shlex.split(a), shlex.split(b)
+        if [" ".join(map(shlex.quote, w)) for w in (x, y)] != [a, b]:  # Not as command() writes it: a shell may read it otherwise.
+            return False
+        i, j = x.index("-I") - 1, y.index("-I") - 1
+        return (i >= 0 and x[:i] + x[i + 1:] == y[:j] + y[j + 1:] and os.path.dirname(x[i]) == os.path.dirname(y[j])
+                and real(x[i]) == real(y[j]))
+    except ValueError:  # Not a command that starts Python itself, an open quote or a NUL.
+        return False
+
+
+def _same_entry(x, h: dict) -> bool:
+    return isinstance(x, dict) and dict(x, command="") == dict(h, command="") and same(x.get("command"), h["command"])
+
+
 def targets(cfg: dict) -> list[tuple[str, Path]]:
     out = {}
     for a in cfg["accounts"].values():
@@ -106,17 +128,21 @@ def strip(tool: str, data: dict) -> dict:
 
 def _current(tool: str, data: dict, h: dict) -> bool:
     """True if exactly our entries are there already, wherever they stand among other hooks."""
+    if tool == "agy":
+        own = data.get("limithop")
+        return (isinstance(own, dict) and sorted(own) == sorted(EVENTS[tool])
+                and all(isinstance(x, list) and len(x) == 1 and _same_entry(x[0], h) for x in own.values()))
     events = data.get("hooks")
     if not isinstance(events, dict):
         return False
     ours = [(ev, x) for ev, groups in events.items() if isinstance(groups, list)
             for g in groups if isinstance(g, dict) and isinstance(g.get("hooks"), list) for x in g["hooks"] if _ours(x)]
-    return sorted(ev for ev, _ in ours) == sorted(EVENTS[tool]) and all(x == h for _, x in ours)
+    return sorted(ev for ev, _ in ours) == sorted(EVENTS[tool]) and all(_same_entry(x, h) for _, x in ours)
 
 
 def add(tool: str, data: dict) -> dict:
     h = {"type": "command", "command": command(tool), "timeout": 20}
-    if tool != "agy" and _current(tool, data, h):
+    if _current(tool, data, h):
         return data  # Moving our entries behind hooks added later would rewrite the file, and Codex would ask for trust again.
     data = strip(tool, data)
     if tool == "agy":
@@ -197,12 +223,22 @@ def apply(cfg: dict, install: bool) -> list[str]:
     return done
 
 
+def _commands(x):
+    """Every "command" anywhere in a hook file."""
+    if isinstance(x, dict):
+        if isinstance(x.get("command"), str):
+            yield x["command"]
+        x = list(x.values())
+    for v in x if isinstance(x, list) else []:
+        yield from _commands(v)
+
+
 def installed(cfg: dict) -> dict:
     out = {}
     for tool, path in targets(cfg):
-        want = json.dumps(command(tool), ensure_ascii=False)  # As it appears in the file, quotes and all.
+        want = command(tool)
         try:
-            out[str(path)] = want in json.dumps(json.loads(path.read_text(encoding="utf-8") or "{}"), ensure_ascii=False)
+            out[str(path)] = any(same(c, want) for c in _commands(json.loads(path.read_text(encoding="utf-8") or "{}")))
         except (OSError, ValueError):  # Missing or unreadable: doctor says so.
             out[str(path)] = False
     return out
@@ -220,10 +256,15 @@ def codex_hooks(cfg: dict) -> str:
     files, now = list(SESSIONS.glob("codex-*.json")), command("codex")
     if not files:
         return "never"
-    last = {}  # account: when a hook of one of its sessions last ran
+    last, written = {}, {}  # account: when a hook of one of its sessions last ran, and the commands in its hook file
+    for n, a in cfg["accounts"].items():
+        if a["tool"] == "codex":
+            written[n] = set(_commands(read_json(os.path.join(REGISTRY["codex"].home(a), "hooks.json"))))
     for f in files:
         data = read_json(f, {}) or {}
-        if data.get("form", now) == now:  # Sessions saved by an earlier version do not say.
+        form = data.get("form", now)  # Sessions saved by an earlier version do not say.
+        # Exactly what is in the file: a session from before a rewrite still runs the former command, which was trusted.
+        if form == now or form in written.get(data.get("account"), ()) and same(form, now):
             last[data.get("account")] = max(last.get(data.get("account"), 0), f.stat().st_mtime)
     for tool, path in targets(cfg):
         if tool == "codex":

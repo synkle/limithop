@@ -3424,6 +3424,51 @@ class Installed(Base):
         data = json.loads((self.HOME / ".claude/settings.json").read_text())
         return {ev: [h["command"] for g in groups for h in g["hooks"]] for ev, groups in data["hooks"].items()}
 
+    def test_another_name_of_the_same_python_is_not_a_change(self):
+        """uv starts limithop with bin/python after an install and with bin/python3 after an upgrade."""
+        python, script, _ = self.install()
+        files = [self.HOME / x for x in (".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json")]
+        self.assertEqual(self.run_([python, script, "init", "--yes"]).returncode, 0)
+        before = [f.read_text() for f in files]
+        self.assertIn(python + " -I", before[0].replace("'", ""))
+        event = {"hook_event_name": "SessionStart", "session_id": "s1", "cwd": str(self.project), "transcript_path": "", "source": "startup"}
+        codex = json.loads(before[1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        self.assertEqual(self.run_(["/bin/sh", "-c", codex], input=json.dumps(event)).returncode, 0)
+        out = self.run_([python + "3", script, "doctor"]).stdout
+        self.assertEqual([x for x in out.splitlines() if x.startswith("FAIL hook")], [], out)
+        self.assertIn("Codex hooks: have run", out)
+        self.run_([python + "3", script, "init", "--yes"])
+        self.assertEqual([f.read_text() for f in files], before)  # Codex would ask for trust again.
+
+    def test_a_codex_session_with_the_former_command_does_not_count_for_rewritten_hooks(self):
+        """It keeps running the hooks it read at its start, also after init wrote others that Codex does not trust yet."""
+        python, script, _ = self.install()
+        self.run_([python, script, "init", "--yes"])
+        path = self.HOME / ".codex/hooks.json"
+        former = json.loads(path.read_text())
+        command = former["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        del former["hooks"]["Stop"]
+        path.write_text(json.dumps(former))
+        self.run_([python + "3", script, "init", "--yes"])
+        self.assertNotIn(json.dumps(command), path.read_text())
+        event = {"hook_event_name": "SessionStart", "session_id": "s1", "cwd": str(self.project), "transcript_path": "", "source": "startup"}
+        self.assertEqual(self.run_(["/bin/sh", "-c", command], input=json.dumps(event)).returncode, 0)
+        self.assertIn("Codex hooks: not since they were last written", self.run_([python + "3", script, "doctor"]).stdout)
+
+    def test_another_python_is_a_change(self):
+        a, link, other = TMP / "py a/bin", TMP / "py a/bin/python3", TMP / "py b/bin"
+        for d in (a, other):
+            shutil.rmtree(d, ignore_errors=True)
+            d.mkdir(parents=True)
+            (d / "python").write_text("")
+        link.symlink_to("python")
+        (a / "python3.9").write_text("")
+        cmd = lambda p, tail="-I -c x hook codex": "%s %s" % (shlex.quote(str(p)), tail)
+        self.assertTrue(install.same(cmd(a / "python"), cmd(link)))
+        for x in (cmd(a / "python3.9"), cmd(other / "python"), cmd(link, "-c x hook codex"), cmd(link, "-I -c y hook codex"), "script", "'", None,
+                  cmd(link).replace(" -I", "\n-I"), cmd(link).replace("'", '"'), cmd(str(link) + "\0")):
+            self.assertFalse(install.same(cmd(a / "python"), x), x)
+
     def hostile(self):
         return ({}, {"PYTHONPATH": "/x:"}, {"PYTHONPATH": str(self.project)}, {"PYTHONHOME": str(self.project)})
 
